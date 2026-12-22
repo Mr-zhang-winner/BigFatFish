@@ -343,6 +343,29 @@ tools/
 
 设置保存在 `%APPDATA%\OhJingJingPet\config.json`（`x` 位置、`size` 大小、`skin` 形象、`best_game` 接米饭最高分、`best_bomb` 弹弹堂最高分、`best_sling` 弹弓最高分、`best_badminton` 羽毛球最长对打最高纪录、`best_magic` 魔法棒打靶最高分、`best_breakout` 弹球打砖块最高分、`best_whack` 打地鼠最高分、`kb_mode` 键盘模式开关、`xmas` 圣诞装扮开关、`lion_hat` 醒狮帽开关）。
 
+## 打包免 Python 版（Windows 独立可执行文件）
+
+源码运行需要目标电脑装好 Python 3.9+ 和 PyQt5；想让没装 Python 的电脑也能直接玩，可以用 PyInstaller 打包成免安装独立版（在 Windows 上执行）：
+
+```powershell
+pip install pyinstaller "PyQt5>=5.15"
+
+pyinstaller --noconfirm --clean --windowed `
+  --name "大肥鱼桌宠" `
+  --add-data "assets\sprites.json;assets" `
+  --add-data "assets\skins;assets\skins" `
+  --add-data "assets\game;assets\game" `
+  --paths . main.py
+```
+
+打包说明：
+
+- `main.py` 已经兼容冻结后的运行方式（通过 `sys.frozen` / `sys._MEIPASS` 定位 `assets`），不需要改代码
+- 只打包运行必需的 `assets/sprites.json`、`assets/skins/`、`assets/game/`；**不要**把 `assets/raw/`（原始大图）、`preview/`、`tools/_*` 或 zip 包加成数据，否则体积会膨胀上百 MB
+- 输出在 `dist/大肥鱼桌宠/`，入口是 `大肥鱼桌宠.exe`，同级的 `_internal/` 里是内置的 Python 运行时、PyQt5 和素材，**必须和 exe 一起分发**
+- 发布时把整个 `大肥鱼桌宠/` 文件夹压缩成 zip，上传到 GitHub Releases（不要塞进 Git 仓库）；用户解压后双击 `大肥鱼桌宠.exe` 即可运行，无需安装 Python、无需联网
+- 打包版和源码版一样是单实例：同一时间只能运行一只大肥鱼；配置和最高分同样保存在 `%APPDATA%\OhJingJingPet`，报错日志在 `%APPDATA%\OhJingJingPet\error.log`
+
 ## 想改的话
 
 - 换台词：`main.py` 顶部的 `LINES_*` 文案列表
