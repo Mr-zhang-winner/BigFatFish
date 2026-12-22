@@ -1,0 +1,318 @@
+{
+  "canvas": [
+    864,
+    692
+  ],
+  "skins": {
+    "sky": {
+      "label": "浅蓝·大肥鱼",
+      "sprites": {
+        "idle": {
+          "file": "skins/sky/idle.png",
+          "w": 373,
+          "h": 512,
+          "ax": 186.5
+        },
+        "drag": {
+          "file": "skins/sky/drag.png",
+          "w": 462,
+          "h": 522,
+          "ax": 231.0
+        },
+        "pat": {
+          "file": "skins/sky/pat.png",
+          "w": 384,
+          "h": 512,
+          "ax": 192.0
+        },
+        "eat": {
+          "file": "skins/sky/eat.png",
+          "w": 376,
+          "h": 512,
+          "ax": 188.0
+        },
+        "eat_fish": {
+          "file": "skins/sky/eat_fish.png",
+          "w": 378,
+          "h": 512,
+          "ax": 188.7
+        },
+        "eat_cake": {
+          "file": "skins/sky/eat_cake.png",
+          "w": 378,
+          "h": 512,
+          "ax": 188.3
+        },
+        "eat_tea": {
+          "file": "skins/sky/eat_tea.png",
+          "w": 378,
+          "h": 512,
+          "ax": 188.3
+        },
+        "kb_type": {
+          "file": "skins/sky/kb_type.png",
+          "w": 803,
+          "h": 512,
+          "ax": 402.1
+        },
+        "kb_type_a": {
+          "file": "skins/sky/kb_type_a.png",
+          "w": 803,
+          "h": 512,
+          "ax": 402.1
+        },
+        "kb_type_b": {
+          "file": "skins/sky/kb_type_b.png",
+          "w": 803,
+          "h": 512,
+          "ax": 402.1
+        },
+        "kb_sleep": {
+          "file": "skins/sky/kb_sleep.png",
+          "w": 803,
+          "h": 512,
+          "ax": 402.1
+        },
+        "kb_mouse": {
+          "file": "skins/sky/kb_mouse.png",
+          "w": 810,
+          "h": 512,
+          "ax": 405.7
+        },
+        "kb_mouse_l": {
+          "file": "skins/sky/kb_mouse_l.png",
+          "w": 810,
+          "h": 512,
+          "ax": 405.7
+        },
+        "kb_mouse_r": {
+          "file": "skins/sky/kb_mouse_r.png",
+          "w": 810,
+          "h": 512,
+          "ax": 405.7
+        },
+        "hang": {
+          "file": "skins/sky/hang.png",
+          "w": 430,
+          "h": 690,
+          "ax": 212.6
+        },
+        "sleep": {
+          "file": "skins/sky/sleep.png",
+          "w": 475,
+          "h": 460,
+          "ax": 237.5
+        },
+        "angry": {
+          "file": "skins/sky/angry.png",
+          "w": 371,
+          "h": 512,
+          "ax": 185.5
+        },
+        "jump": {
+          "file": "skins/sky/jump.png",
+          "w": 462,
+          "h": 497,
+          "ax": 231.0
+        },
+        "walk_a": {
+          "file": "skins/sky/walk_a.png",
+          "w": 339,
+          "h": 503,
+          "ax": 132.8
+        },
+        "walk_b": {
+          "file": "skins/sky/walk_b.png",
+          "w": 309,
+          "h": 503,
+          "ax": 129.9
+        },
+        "walk_c": {
+          "file": "skins/sky/walk_c.png",
+          "w": 323,
+          "h": 503,
+          "ax": 136.0
+        },
+        "walk_d": {
+          "file": "skins/sky/walk_d.png",
+          "w": 327,
+          "h": 503,
+          "ax": 124.1
+        },
+        "walk_e": {
+          "file": "skins/sky/walk_e.png",
+          "w": 322,
+          "h": 503,
+          "ax": 139.6
+        }
+      }
+    },
+    "maid": {
+      "label": "女仆装·白饭鱼",
+      "sprites": {
+        "idle": {
+          "file": "skins/maid/idle.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "pat": {
+          "file": "skins/maid/pat.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "angry": {
+          "file": "skins/maid/angry.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "wake": {
+          "file": "skins/maid/wake.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "shy": {
+          "file": "skins/maid/shy.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "sad": {
+          "file": "skins/maid/sad.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "confused": {
+          "file": "skins/maid/confused.png",
+          "w": 368,
+          "h": 512,
+          "ax": 184.0
+        },
+        "drag": {
+          "file": "skins/maid/drag.png",
+          "w": 413,
+          "h": 518,
+          "ax": 204.8
+        },
+        "eat": {
+          "file": "skins/maid/eat.png",
+          "w": 445,
+          "h": 512,
+          "ax": 198.3
+        },
+        "eat_fish": {
+          "file": "skins/maid/eat_fish.png",
+          "w": 443,
+          "h": 512,
+          "ax": 221.2
+        },
+        "eat_cake": {
+          "file": "skins/maid/eat_cake.png",
+          "w": 441,
+          "h": 512,
+          "ax": 220.0
+        },
+        "eat_tea": {
+          "file": "skins/maid/eat_tea.png",
+          "w": 438,
+          "h": 512,
+          "ax": 217.5
+        },
+        "kb_type": {
+          "file": "skins/maid/kb_type.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_type_a": {
+          "file": "skins/maid/kb_type_a.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_type_b": {
+          "file": "skins/maid/kb_type_b.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_sleep": {
+          "file": "skins/maid/kb_sleep.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_mouse": {
+          "file": "skins/maid/kb_mouse.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_mouse_l": {
+          "file": "skins/maid/kb_mouse_l.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "kb_mouse_r": {
+          "file": "skins/maid/kb_mouse_r.png",
+          "w": 864,
+          "h": 512,
+          "ax": 434.6
+        },
+        "hang": {
+          "file": "skins/maid/hang.png",
+          "w": 421,
+          "h": 692,
+          "ax": 211.1
+        },
+        "sleep": {
+          "file": "skins/maid/sleep.png",
+          "w": 478,
+          "h": 448,
+          "ax": 236.4
+        },
+        "jump": {
+          "file": "skins/maid/jump.png",
+          "w": 431,
+          "h": 482,
+          "ax": 211.2
+        },
+        "walk_a": {
+          "file": "skins/maid/walk_a.png",
+          "w": 370,
+          "h": 503,
+          "ax": 160.7
+        },
+        "walk_b": {
+          "file": "skins/maid/walk_b.png",
+          "w": 325,
+          "h": 503,
+          "ax": 144.3
+        },
+        "walk_c": {
+          "file": "skins/maid/walk_c.png",
+          "w": 390,
+          "h": 503,
+          "ax": 155.0
+        },
+        "walk_d": {
+          "file": "skins/maid/walk_d.png",
+          "w": 351,
+          "h": 503,
+          "ax": 147.7
+        },
+        "walk_e": {
+          "file": "skins/maid/walk_e.png",
+          "w": 359,
+          "h": 503,
+          "ax": 159.6
+        }
+      }
+    }
+  }
+}
