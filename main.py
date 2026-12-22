@@ -95,7 +95,7 @@ else:
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
 # ---------------------------------------------------------------- 版本与更新
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "Mr-zhang-winner/BigFatFish"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
@@ -10622,15 +10622,53 @@ def is_newer_version(latest, current):
     return _ver_tuple(latest) > _ver_tuple(current)
 
 
+def _normalize_proxy(val):
+    val = str(val or "").strip()
+    if not val:
+        return ""
+    if "://" not in val:
+        val = "http://" + val
+    return val
+
+
 def _get_proxies():
+    """只认真实的 http/https 代理：环境变量优先，其次 Windows 系统代理（注册表），避免被无关 *_PROXY 变量干扰。"""
+    env_val = (os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+               or os.environ.get("http_proxy") or os.environ.get("HTTP_PROXY"))
+    if env_val:
+        val = _normalize_proxy(env_val)
+        return {"http": val, "https": val}
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as k:
+                enable, _ = winreg.QueryValueEx(k, "ProxyEnable")
+                if int(enable):
+                    server, _ = winreg.QueryValueEx(k, "ProxyServer")
+                    server = str(server or "").strip()
+                    if "=" in server:
+                        m = {}
+                        for part in server.split(";"):
+                            if "=" in part:
+                                kk, vv = part.split("=", 1)
+                                m[kk.strip().lower()] = vv.strip()
+                        val = m.get("https") or m.get("http")
+                        if val:
+                            val = _normalize_proxy(val)
+                            return {"http": val, "https": val}
+                    elif server:
+                        val = _normalize_proxy(server)
+                        return {"http": val, "https": val}
+        except Exception:
+            pass
     try:
         p = urllib.request.getproxies() or {}
     except Exception:
         p = {}
     val = p.get("https") or p.get("http")
     if val:
-        if "://" not in val:
-            val = "http://" + val
+        val = _normalize_proxy(val)
         return {"http": val, "https": val}
     return {}
 
