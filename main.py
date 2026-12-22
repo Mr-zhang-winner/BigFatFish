@@ -17,10 +17,20 @@ import ctypes
 import json
 import math
 import os
+import queue
 import random
+import shutil
+import socket
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
+import webbrowser
+import zipfile
 from collections import deque
 
 from PyQt5.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
@@ -41,7 +51,21 @@ from PyQt5.QtGui import (
     QRadialGradient,
     qAlpha,
 )
-from PyQt5.QtWidgets import QAction, QActionGroup, QApplication, QMenu, QSystemTrayIcon, QWidget
+from PyQt5.QtWidgets import (
+    QAction,
+    QActionGroup,
+    QApplication,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 def _log_pet_error(text):
@@ -69,6 +93,13 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
+
+# ---------------------------------------------------------------- 版本与更新
+APP_VERSION = "1.1.0"
+GITHUB_REPO = "Mr-zhang-winner/BigFatFish"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
+UPDATE_USER_AGENT = f"OhJingJingPet-Updater/{APP_VERSION}"
 
 # 精灵图以 512px 身高制作，屏幕上按 BASE_H * size_factor 显示
 SPRITE_BASE_H = 512
@@ -485,7 +516,7 @@ EMOTE_LINES = {
 }
 HELP_TEXT = ("左键点我：点头顶摸头 / 点脸害羞 / 点尾巴会生气\n"
              "双击：喂大白饭\n按住拖动：拎起来；拖到屏幕顶边会荡秋千；甩太快会头晕\n"
-             "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式\n"
+             "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式、检查更新\n"
              "键盘模式：我坐在小电脑桌前，你敲键盘我就敲键盘，你动鼠标我就握鼠标；太久没动静我会趴在桌上打瞌睡，一敲键盘或动鼠标就醒\n"
              "太久不理我，我会去角落生闷气哦")
 
@@ -848,6 +879,14 @@ class PetWindow(QWidget):
         self._teaser_next_low_say = 0.0
         self._teaser_sweet_said = -99.0
 
+        # ---- 自动更新状态
+        self._update_checking = False
+        self._update_dialog = None
+        self._update_dismissed = None
+        self._update_poll_timer = None
+        self._update_repeat_timer = None
+        self._update_result = None
+
         # ---- 窗口属性
         self.setWindowTitle("大肥鱼桌宠")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
@@ -1041,6 +1080,7 @@ class PetWindow(QWidget):
             ssub.addAction(act)
             self._skin_actions.append((sid, act))
         m.addAction("使用帮助", self._menu_help)
+        m.addAction(f"检查更新（当前 v{APP_VERSION}）", self._menu_check_update)
         m.addSeparator()
         m.addAction("退出", self._quit)
         m.aboutToShow.connect(self._on_menu_show)
@@ -1926,6 +1966,136 @@ class PetWindow(QWidget):
 
     def _menu_help(self):
         self.say(HELP_TEXT, 9.0)
+
+    # ------------------------------------------------------------ 自动更新
+    def start_auto_update(self):
+        """启动后自动联网检查一次新版，之后每 6 小时检查一次。"""
+        try:
+            cleanup_update_temp()
+        except Exception:
+            pass
+        QTimer.singleShot(4000, lambda: self._check_update(auto=True))
+        self._update_repeat_timer = QTimer(self)
+        self._update_repeat_timer.timeout.connect(lambda: self._check_update(auto=True))
+        self._update_repeat_timer.start(6 * 3600 * 1000)
+
+    def _menu_check_update(self):
+        if self.state in ("drag", "fall", "hang"):
+            return
+        self.say("我去看看 GitHub 上有没有新版本～", 2.0)
+        self._check_update(manual=True)
+
+    def _check_update(self, auto=False, manual=False):
+        if getattr(self, "_update_dialog", None) is not None:
+            if manual:
+                try:
+                    self._update_dialog.raise_()
+                    self._update_dialog.activateWindow()
+                except Exception:
+                    pass
+            return
+        if getattr(self, "_update_checking", False):
+            if manual:
+                self.say("正在检查更新呢，稍等一下～", 1.8)
+            return
+        self._update_checking = True
+        self._update_auto = auto
+        self._update_manual = manual
+        self._update_result = None
+
+        def work():
+            try:
+                res = check_for_update()
+            except Exception as e:
+                res = {"ok": False, "error": friendly_network_error(e)}
+            self._update_result = res
+
+        threading.Thread(target=work, daemon=True, name="update-check").start()
+        if self._update_poll_timer is None:
+            self._update_poll_timer = QTimer(self)
+            self._update_poll_timer.setInterval(120)
+            self._update_poll_timer.timeout.connect(self._poll_update_check)
+        self._update_poll_timer.start()
+
+    def _poll_update_check(self):
+        res = self._update_result
+        if res is None:
+            return
+        self._update_result = None
+        self._update_checking = False
+        if self._update_poll_timer is not None:
+            self._update_poll_timer.stop()
+        auto = bool(getattr(self, "_update_auto", False))
+        manual = bool(getattr(self, "_update_manual", False))
+        if not res.get("ok"):
+            reason = res.get("error") or "未知网络错误"
+            if manual:
+                self._show_update_msg(
+                    QMessageBox.Warning, "检查更新失败",
+                    f"没能连上更新服务器：\n{reason}\n\n请检查网络连接，或确认代理软件已开启后再试一次。",
+                )
+                self.say("连不上 GitHub 呀…检查下网络再试试～", 2.2)
+            return
+        latest = str(res.get("latest") or "")
+        if res.get("has_update"):
+            if auto and self._update_dismissed == latest:
+                return
+            if not auto:
+                self.say(f"发现新版本 v{latest} 啦！", 2.2)
+            self._open_update_dialog(res)
+        else:
+            if manual:
+                self._show_update_msg(
+                    QMessageBox.Information, "已经是最新版本",
+                    f"当前版本 v{APP_VERSION}，已经是最新版本啦～",
+                )
+                self.say("已经是最新版啦～", 1.8)
+
+    def _show_update_msg(self, icon, title, text):
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setWindowFlags(box.windowFlags() | Qt.WindowStaysOnTopHint)
+        box.setIcon(icon)
+        box.setText(text)
+        box.setStandardButtons(QMessageBox.Ok)
+        box.exec_()
+
+    def _open_update_dialog(self, info):
+        dlg = UpdateDialog(self, info)
+        self._update_dialog = dlg
+
+        def finished(_result=0, d=dlg):
+            if getattr(d, "dismissed", True):
+                self._update_dismissed = str(info.get("latest") or "")
+            if self._update_dialog is d:
+                self._update_dialog = None
+
+        dlg.finished.connect(finished)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _apply_update_and_restart(self, new_root, tmp_dir):
+        """写替换脚本并退出当前进程，由脚本等进程退出后覆盖文件并启动新版。"""
+        exe = os.path.abspath(sys.executable)
+        install_dir = os.path.dirname(exe)
+        # 先确认安装目录可写，避免下完 100MB 才发现没权限
+        probe = os.path.join(install_dir, f".update_write_test_{os.getpid()}")
+        try:
+            with open(probe, "w", encoding="utf-8") as f:
+                f.write("ok")
+            os.remove(probe)
+        except Exception:
+            raise RuntimeError("当前程序目录没有写入权限，请把「大肥鱼桌宠」文件夹移到桌面等可写位置后再更新")
+        bat = prepare_update_script(new_root, install_dir, os.getpid(), tmp_dir)
+        flags = 0
+        flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(
+            ["cmd", "/c", bat], creationflags=flags, close_fds=True, cwd=tmp_dir,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        QTimer.singleShot(350, self._quit)
 
     def set_size_factor(self, factor):
         if self.state == "game":
@@ -10426,6 +10596,486 @@ def _rgba(r, g, b, a):
     return QColor(int(clamp(r, 0, 255)), int(clamp(g, 0, 255)), int(clamp(b, 0, 255)), int(clamp(a, 0, 255)))
 
 
+# ---------------------------------------------------------------- 自动更新（GitHub Releases）
+class UpdateError(Exception):
+    """带用户可读中文原因的更新异常。"""
+    pass
+
+
+def _ver_tuple(v):
+    s = str(v or "").strip().lstrip("vV").split("-")[0]
+    parts = []
+    for sec in s.split("."):
+        num = ""
+        for ch in sec:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        parts.append(int(num) if num else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def is_newer_version(latest, current):
+    return _ver_tuple(latest) > _ver_tuple(current)
+
+
+def _get_proxies():
+    try:
+        p = urllib.request.getproxies() or {}
+    except Exception:
+        p = {}
+    val = p.get("https") or p.get("http")
+    if val:
+        if "://" not in val:
+            val = "http://" + val
+        return {"http": val, "https": val}
+    return {}
+
+
+def _urlopen_once(req, timeout, proxies):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies or {}))
+    return opener.open(req, timeout=timeout)
+
+
+def friendly_network_error(exc, proxy=None):
+    if isinstance(exc, UpdateError):
+        return str(exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        code = int(getattr(exc, "code", 0) or 0)
+        if code == 404:
+            return "GitHub 上没有找到发行版本（还没有发布 Release，或仓库地址不对）"
+        if code in (401, 403, 429):
+            return f"GitHub API 访问受限（HTTP {code}），可能请求太频繁，请稍后再试"
+        if code >= 500:
+            return f"GitHub 服务器暂时不可用（HTTP {code}），请稍后再试"
+        return f"更新服务器返回错误：HTTP {code}"
+    reason = getattr(exc, "reason", exc)
+    text = str(reason) if reason is not None else str(exc)
+    low = text.lower()
+    if isinstance(reason, ssl.SSLError) or "certificate" in low or "ssl" in low:
+        return "HTTPS 证书校验失败，请检查系统时间或网络代理设置"
+    if isinstance(reason, socket.gaierror) or "getaddrinfo" in low or "name or service not known" in low:
+        return "DNS 解析失败，请检查网络连接"
+    if isinstance(reason, ConnectionRefusedError) or "connection refused" in low or "拒绝" in text:
+        if proxy:
+            return f"无法连接到本地代理 {proxy}，请确认代理软件已开启，或关闭系统代理后重试"
+        return "目标服务器拒绝连接，请检查网络或防火墙设置"
+    if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in low or "timeout" in low:
+        if proxy:
+            return f"通过代理 {proxy} 连接 GitHub 超时，请检查代理节点是否可用，或稍后重试"
+        return "连接 GitHub 超时，当前网络可能无法直连 GitHub，请开启代理后再试"
+    if isinstance(reason, ConnectionResetError) or "reset" in low or "remote end closed" in low:
+        return "连接被重置，当前网络可能无法直连 GitHub，请开启代理后再试"
+    if "network is unreachable" in low or "no route to host" in low:
+        return "网络不可达，请检查网络连接"
+    if "tunnel connection failed" in low or "proxy" in low:
+        return f"代理连接失败：{text}"
+    return f"网络请求失败：{text}"
+
+
+def friendly_update_error(exc):
+    if isinstance(exc, UpdateError):
+        return str(exc)
+    if isinstance(exc, (urllib.error.HTTPError, urllib.error.URLError, socket.timeout, TimeoutError,
+                        ssl.SSLError, ConnectionError, socket.gaierror)):
+        return friendly_network_error(exc)
+    if isinstance(exc, zipfile.BadZipFile):
+        return "下载的压缩包损坏，解压失败，请重试"
+    if isinstance(exc, PermissionError):
+        return "没有文件写入权限，请把程序文件夹移到桌面等可写位置后重试"
+    if isinstance(exc, OSError):
+        if getattr(exc, "errno", None) == 28:
+            return "磁盘空间不足，请清理临时目录所在磁盘后再试"
+        return f"文件读写失败：{exc}"
+    if isinstance(exc, (ValueError, RuntimeError)):
+        return str(exc)
+    return f"更新出错：{exc}"
+
+
+def open_url_with_fallback(req, timeout=15):
+    """优先使用系统/环境代理访问 GitHub；代理不通时自动尝试直连，并给出明确原因。"""
+    proxies = _get_proxies()
+    if not proxies:
+        try:
+            return _urlopen_once(req, timeout, {})
+        except Exception as e:
+            raise UpdateError(friendly_network_error(e))
+    proxy_val = proxies.get("https") or proxies.get("http")
+    try:
+        return _urlopen_once(req, timeout, proxies)
+    except urllib.error.HTTPError:
+        raise
+    except Exception as e1:
+        try:
+            return _urlopen_once(req, timeout, {})
+        except Exception as e2:
+            r1 = getattr(e1, "reason", e1)
+            msg2 = friendly_network_error(e2)
+            if isinstance(r1, (ConnectionRefusedError, TimeoutError, socket.timeout)) or \
+                    "refused" in str(r1).lower() or "timed out" in str(r1).lower() or "timeout" in str(r1).lower():
+                if isinstance(r1, ConnectionRefusedError) or "refused" in str(r1).lower():
+                    raise UpdateError(f"无法连接到本地代理 {proxy_val}，请确认代理软件已开启；直连 GitHub 也失败了：{msg2}")
+                raise UpdateError(f"通过代理 {proxy_val} 连接 GitHub 超时；直连也失败了：{msg2}")
+            raise UpdateError(f"通过代理 {proxy_val} 连接失败；直连也失败了：{msg2}")
+
+
+def check_for_update(current=None, timeout=15):
+    current = current or APP_VERSION
+    req = urllib.request.Request(RELEASES_API_URL, headers={
+        "User-Agent": UPDATE_USER_AGENT,
+        "Accept": "application/vnd.github+json",
+    })
+    resp = open_url_with_fallback(req, timeout=timeout)
+    try:
+        raw = resp.read()
+    finally:
+        try:
+            resp.close()
+        except Exception:
+            pass
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise UpdateError("更新服务器返回了无法识别的内容")
+    tag = str(data.get("tag_name") or "").strip()
+    latest = tag[1:] if tag.lower().startswith("v") else tag
+    if not latest:
+        raise UpdateError("Release 信息里缺少版本号")
+    assets = data.get("assets") or []
+    zip_assets = [a for a in assets if str(a.get("name", "")).lower().endswith(".zip")]
+    asset = None
+    for a in zip_assets:
+        nm = str(a.get("name", "")).lower()
+        if "portable" in nm or "windows" in nm or "免" in str(a.get("name", "")):
+            asset = a
+            break
+    if asset is None and zip_assets:
+        asset = zip_assets[0]
+    asset_info = None
+    if asset is not None:
+        asset_info = {
+            "name": str(asset.get("name") or "update.zip"),
+            "url": asset.get("browser_download_url") or asset.get("url"),
+            "size": int(asset.get("size") or 0),
+        }
+    return {
+        "ok": True,
+        "latest": latest,
+        "tag": tag,
+        "current": current,
+        "has_update": is_newer_version(latest, current),
+        "notes": str(data.get("body") or ""),
+        "html_url": str(data.get("html_url") or RELEASES_PAGE_URL),
+        "asset": asset_info,
+        "size": int(asset.get("size") or 0) if asset is not None else 0,
+    }
+
+
+def find_update_root(extract_dir):
+    for root, dirs, files in os.walk(extract_dir):
+        if "大肥鱼桌宠.exe" in files and "_internal" in dirs:
+            return root
+    return None
+
+
+def prepare_update_script(new_root, install_dir, pid, tmp_dir):
+    log_path = os.path.join(tmp_dir, "update.log")
+
+    def esc(p):
+        return os.path.abspath(p).replace("%", "%%")
+
+    bat_path = os.path.join(tmp_dir, "apply_update.bat")
+    script = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal EnableExtensions\r\n"
+        f'set "SRC={esc(new_root)}"\r\n'
+        f'set "DST={esc(install_dir)}"\r\n'
+        f'set "LOG={esc(log_path)}"\r\n'
+        ":wait\r\n"
+        f'tasklist /FI "PID eq {pid}" /NH 2>nul | find /I "{pid}" >nul\r\n'
+        "if not errorlevel 1 (\r\n"
+        "  ping -n 2 127.0.0.1 >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        'robocopy "%SRC%" "%DST%" /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS > "%LOG%" 2>&1\r\n'
+        "if errorlevel 8 (\r\n"
+        '  echo UPDATE_FAILED code=%ERRORLEVEL% >> "%LOG%"\r\n'
+        '  start "" "%DST%\\大肥鱼桌宠.exe"\r\n'
+        "  exit /b 1\r\n"
+        ")\r\n"
+        'start "" "%DST%\\大肥鱼桌宠.exe"\r\n'
+        "exit /b 0\r\n"
+    )
+    with open(bat_path, "w", encoding="utf-8", newline="") as f:
+        f.write(script)
+    return bat_path
+
+
+def cleanup_update_temp(max_age_days=3):
+    base = tempfile.gettempdir()
+    now = time.time()
+    try:
+        names = os.listdir(base)
+    except Exception:
+        return
+    for nm in names:
+        if not nm.startswith("ohjingjing_update_"):
+            continue
+        path = os.path.join(base, nm)
+        try:
+            if os.path.isdir(path) and now - os.path.getmtime(path) > max_age_days * 86400:
+                shutil.rmtree(path, ignore_errors=True)
+        except Exception:
+            pass
+
+
+class UpdateDialog(QDialog):
+    """发现新版本提示 / 下载进度 / 失败原因 / 重试。"""
+
+    def __init__(self, pet, info):
+        super().__init__(None, Qt.Dialog | Qt.WindowStaysOnTopHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
+        self.pet = pet
+        self.info = info or {}
+        self.dismissed = True
+        self._started = False
+        self._tmp_dir = None
+        self._state = {"phase": "idle"}
+        self.setWindowTitle(f"发现新版本 v{self.info.get('latest', '')}")
+        self.setFixedWidth(470)
+        self.setStyleSheet(
+            "QDialog { background-color: #ffffff; }"
+            "QLabel { color: #24344f; font-family: 'Microsoft YaHei'; }"
+            "QPushButton { font-family: 'Microsoft YaHei'; font-size: 13px; padding: 7px 16px; "
+            "border-radius: 8px; border: 1px solid #c5d5ea; background: #f4f8ff; color: #2b3a55; }"
+            "QPushButton:hover { background: #e3efff; }"
+            "QPushButton:disabled { color: #9aa9bd; background: #f2f4f8; }"
+            "QProgressBar { border: 1px solid #c5d5ea; border-radius: 7px; height: 16px; background: #f2f6fc; text-align: center; }"
+            "QProgressBar::chunk { background-color: #4f8ef7; border-radius: 6px; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(10)
+        latest = self.info.get("latest", "")
+        cur = self.info.get("current", APP_VERSION)
+        title = QLabel(f"发现新版本  v{latest}")
+        title.setStyleSheet("font-size: 19px; font-weight: bold; color: #14284a;")
+        lay.addWidget(title)
+        size_mb = float(self.info.get("size") or 0) / 1048576.0
+        sub_txt = f"当前版本 v{cur}  →  最新版本 v{latest}"
+        if size_mb > 0:
+            sub_txt += f"    安装包约 {size_mb:.1f} MB"
+        if not getattr(sys, "frozen", False):
+            sub_txt += "\n（当前为源码运行，自动覆盖升级仅支持免 Python 打包版）"
+        sub = QLabel(sub_txt)
+        sub.setStyleSheet("font-size: 12px; color: #556b8a;")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+        notes_txt = (self.info.get("notes") or "").strip()
+        if notes_txt:
+            if len(notes_txt) > 420:
+                notes_txt = notes_txt[:420].rstrip() + "…"
+            notes = QLabel(notes_txt)
+            notes.setWordWrap(True)
+            notes.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            notes.setStyleSheet(
+                "font-size: 12px; color: #34496a; background: #f6f9ff; border: 1px solid #e3edf9; "
+                "border-radius: 8px; padding: 8px;"
+            )
+            lay.addWidget(notes)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("font-size: 12px; color: #4b6285;")
+        self.status.setVisible(False)
+        lay.addWidget(self.status)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        lay.addWidget(self.progress)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_later = QPushButton("稍后提醒")
+        self.btn_go = QPushButton("立即更新" if getattr(sys, "frozen", False) else "打开发布页")
+        self.btn_go.setStyleSheet(
+            "QPushButton { background: #3f7df0; color: #ffffff; border: 1px solid #3f7df0; font-weight: bold; }"
+            "QPushButton:hover { background: #2f6de0; }"
+            "QPushButton:disabled { color: #d8e4f8; background: #9db9ea; border-color: #9db9ea; }"
+        )
+        self.btn_later.clicked.connect(self._on_later)
+        self.btn_go.clicked.connect(self._on_go)
+        row.addWidget(self.btn_later)
+        row.addWidget(self.btn_go)
+        lay.addLayout(row)
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(120)
+        self._poll_timer.timeout.connect(self._poll)
+
+    def _on_later(self):
+        self.dismissed = True
+        self.close()
+
+    def _on_go(self):
+        if not getattr(sys, "frozen", False):
+            webbrowser.open(self.info.get("html_url") or RELEASES_PAGE_URL)
+            self.dismissed = True
+            self.close()
+            return
+        if self._started:
+            return
+        self._start_download()
+
+    def _start_download(self):
+        asset = self.info.get("asset") or {}
+        if not asset.get("url"):
+            self._show_error("这个新版本没有提供可下载的 zip 安装包")
+            return
+        self.dismissed = False
+        self._started = True
+        self.btn_go.setEnabled(False)
+        self.btn_later.setEnabled(False)
+        self.progress.setVisible(True)
+        self.progress.setValue(0)
+        self.status.setVisible(True)
+        self.status.setStyleSheet("font-size: 12px; color: #4b6285;")
+        self.status.setText("准备下载…")
+        self._state = {
+            "phase": "downloading", "pct": 0.0, "got": 0,
+            "total": int(asset.get("size") or self.info.get("size") or 0), "error": None,
+        }
+        threading.Thread(target=self._download_worker, daemon=True, name="update-download").start()
+        self._poll_timer.start()
+
+    def _download_worker(self):
+        tmp = None
+        try:
+            tmp = tempfile.mkdtemp(prefix="ohjingjing_update_")
+            self._tmp_dir = tmp
+            zip_path = os.path.join(tmp, "update.zip")
+            asset = self.info.get("asset") or {}
+            url = asset.get("url")
+            if not url:
+                raise UpdateError("这个新版本没有提供可下载的 zip 安装包")
+            total = int(asset.get("size") or self.info.get("size") or 0)
+            self._state["total"] = total
+            req = urllib.request.Request(url, headers={"User-Agent": UPDATE_USER_AGENT})
+            resp = open_url_with_fallback(req, timeout=25)
+            try:
+                got = 0
+                last_t = time.perf_counter()
+                with open(zip_path, "wb") as f:
+                    while True:
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        now = time.perf_counter()
+                        if now - last_t >= 0.08 or (total > 0 and got >= total):
+                            last_t = now
+                            self._state["got"] = got
+                            if total > 0:
+                                self._state["pct"] = clamp(got * 100.0 / total, 0.0, 99.9)
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            self._state["got"] = got
+            if got < 64 or not zipfile.is_zipfile(zip_path):
+                raise UpdateError("下载到的文件不是有效的 zip 压缩包，可能下载被中断，请重试")
+            self._state["phase"] = "extracting"
+            self._state["pct"] = 100.0
+            extract_dir = os.path.join(tmp, "extracted")
+            os.makedirs(extract_dir, exist_ok=True)
+            with zipfile.ZipFile(zip_path) as zf:
+                base_real = os.path.realpath(extract_dir)
+                for name in zf.namelist():
+                    target = os.path.realpath(os.path.join(extract_dir, name))
+                    if not (target == base_real or target.startswith(base_real + os.sep)):
+                        raise UpdateError("压缩包内文件路径异常，已中止更新")
+                zf.extractall(extract_dir)
+            self._state["phase"] = "locating"
+            new_root = find_update_root(extract_dir)
+            if new_root is None:
+                raise UpdateError("压缩包里没有找到「大肥鱼桌宠.exe」和「_internal」，不是新版免 Python 包")
+            self._state["new_root"] = new_root
+            self._state["tmp"] = tmp
+            self._state["phase"] = "ready"
+        except Exception as e:
+            if tmp is not None:
+                self._state["tmp"] = tmp
+            self._state["phase"] = "error"
+            self._state["error"] = friendly_update_error(e)
+
+    def _poll(self):
+        st = self._state
+        phase = st.get("phase")
+        if phase == "downloading":
+            got = float(st.get("got", 0) or 0)
+            total = float(st.get("total", 0) or 0)
+            if total > 0:
+                pct = clamp(got * 100.0 / total, 0.0, 99.0)
+                self.progress.setValue(int(pct))
+                self.status.setText(
+                    f"正在下载 v{self.info.get('latest', '')} … {got / 1048576.0:.1f} / {total / 1048576.0:.1f} MB（{pct:.0f}%）"
+                )
+            else:
+                self.status.setText(f"正在下载 v{self.info.get('latest', '')} … {got / 1048576.0:.1f} MB")
+        elif phase == "extracting":
+            self.progress.setValue(100)
+            self.status.setText("下载完成，正在解压新版本…")
+        elif phase == "locating":
+            self.status.setText("正在校验新版文件…")
+        elif phase == "ready":
+            self._poll_timer.stop()
+            self.progress.setValue(100)
+            self.status.setText("正在关闭旧版本并重启更新，请稍候…")
+            try:
+                QApplication.processEvents()
+            except Exception:
+                pass
+            try:
+                self.pet._apply_update_and_restart(st.get("new_root"), st.get("tmp"))
+            except Exception as e:
+                self._show_error(friendly_update_error(e))
+            else:
+                self.accept()
+        elif phase == "error":
+            self._poll_timer.stop()
+            self._show_error(st.get("error") or "更新失败")
+
+    def _show_error(self, reason):
+        self.dismissed = True
+        self._started = False
+        self.progress.setVisible(False)
+        self.status.setVisible(True)
+        self.status.setStyleSheet("font-size: 12px; color: #c0392b;")
+        self.status.setText(f"更新失败：{reason}")
+        self.btn_go.setText("重试")
+        self.btn_go.setEnabled(True)
+        self.btn_later.setText("关闭")
+        self.btn_later.setEnabled(True)
+        if self._tmp_dir:
+            shutil.rmtree(self._tmp_dir, ignore_errors=True)
+            self._tmp_dir = None
+
+    def closeEvent(self, e):
+        phase = self._state.get("phase")
+        if self._started and phase not in ("error", "ready", "idle"):
+            # 下载/解压中不允许直接关掉，避免留下半截文件或线程异常
+            e.ignore()
+            return
+        self._poll_timer.stop()
+        if phase == "error" and self._tmp_dir:
+            shutil.rmtree(self._tmp_dir, ignore_errors=True)
+        super().closeEvent(e)
+
+
 def main():
     import tempfile
     from PyQt5.QtCore import QLockFile
@@ -10441,6 +11091,7 @@ def main():
     win = PetWindow()
     win.show()
     win.raise_()
+    win.start_auto_update()
     sys.exit(app.exec_())
 
 
