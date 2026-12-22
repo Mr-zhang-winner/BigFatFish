@@ -10,6 +10,7 @@ Thumbs.db
 
 # 打包产物（体积大，可单独在 Releases 发布）
 大肥鱼桌宠*.zip
+BigFatFish-*.zip
 
 # 原始素材与生成中间目录（体积大，不参与运行）
 assets/raw/
