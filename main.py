@@ -34,7 +34,7 @@ import webbrowser
 import zipfile
 from collections import deque
 
-from PyQt5.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
+from PyQt5.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTime, QTimer
 from PyQt5.QtGui import (
     QBrush,
     QColor,
@@ -63,12 +63,14 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
     QSystemTrayIcon,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -101,7 +103,7 @@ else:
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
 # ---------------------------------------------------------------- 版本与更新
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = "Mr-zhang-winner/BigFatFish"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
@@ -523,7 +525,7 @@ EMOTE_LINES = {
 HELP_TEXT = ("左键点我：点头顶摸头 / 点脸害羞 / 点尾巴会生气\n"
              "双击：喂大白饭\n按住拖动：拎起来；拖到屏幕顶边会荡秋千；甩太快会头晕\n"
              "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式、今日陪伴报告、健康提醒设置、检查更新\n"
-             "健康提醒：久坐/喝水/护眼会弹出小卡片提醒，可设开关与间隔\n"
+             "健康提醒：久坐/喝水/护眼会弹出小卡片提醒，可设开关、间隔和提醒时段（默认周一到周六 8:30–11:30、14:00–17:30，法定节假日也提醒，其他时间不提醒）\n"
              "键盘模式：我坐在小电脑桌前，你敲键盘我就敲键盘，你动鼠标我就握鼠标；太久没动静我会趴在桌上打瞌睡，一敲键盘或动鼠标就醒\n"
              "右键最下面可以重启大肥鱼或退出\n"
              "太久不理我，我会去角落生闷气哦")
@@ -599,6 +601,124 @@ REMINDER_SPECS = {
         "done": "眼睛休息好啦～看东西是不是更清楚啦？",
     },
 }
+
+
+DEFAULT_REMINDER_SCHEDULE = {
+    "on": True,
+    # 周一 ~ 周日（默认周一到周六提醒，周日不提醒）
+    "days": [True, True, True, True, True, True, False],
+    # 允许提醒的时间段（开始含、结束不含）
+    "periods": [{"start": "08:30", "end": "11:30"}, {"start": "14:00", "end": "17:30"}],
+    "holidays": True,          # 法定节假日也按同样时段提醒
+    "extra_dates": [],         # 额外提醒日期（YYYY-MM-DD），用于补充未内置的放假日期
+}
+
+
+def _date_span(start, end):
+    a = datetime.date.fromisoformat(start)
+    b = datetime.date.fromisoformat(end)
+    out = []
+    while a <= b:
+        out.append(a.strftime("%Y-%m-%d"))
+        a += datetime.timedelta(days=1)
+    return out
+
+
+# 国务院办公厅公布的法定节假日放假日期（含调休连休的周末）
+REMINDER_HOLIDAYS = set()
+for _hs, _he in (
+    # 2026 年
+    ("2026-01-01", "2026-01-03"),
+    ("2026-02-15", "2026-02-23"),
+    ("2026-04-04", "2026-04-06"),
+    ("2026-05-01", "2026-05-05"),
+    ("2026-06-19", "2026-06-21"),
+    ("2026-09-25", "2026-09-27"),
+    ("2026-10-01", "2026-10-07"),
+    # 2027 年
+    ("2027-01-01", "2027-01-03"),
+    ("2027-02-05", "2027-02-13"),
+    ("2027-04-03", "2027-04-05"),
+    ("2027-05-01", "2027-05-05"),
+    ("2027-06-09", "2027-06-09"),
+    ("2027-09-15", "2027-09-15"),
+    ("2027-10-01", "2027-10-07"),
+):
+    REMINDER_HOLIDAYS.update(_date_span(_hs, _he))
+
+
+def _hhmm_to_min(text, default_min):
+    try:
+        parts = str(text).strip().split(":")
+        h, m = int(parts[0]), int(parts[1])
+        if 0 <= h < 24 and 0 <= m < 60:
+            return h * 60 + m
+    except Exception:
+        pass
+    return default_min
+
+
+def _min_to_hhmm(mins):
+    mins = int(clamp(mins, 0, 23 * 60 + 59))
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+
+def normalize_schedule(raw):
+    """整理提醒时段设置；缺项按默认规则（周一到周六 08:30–11:30、14:00–17:30，法定节假日也提醒）。"""
+    raw = raw if isinstance(raw, dict) else {}
+    d = DEFAULT_REMINDER_SCHEDULE
+    out = {"on": bool(raw.get("on", d["on"])), "holidays": bool(raw.get("holidays", d["holidays"]))}
+    days_src = raw.get("days")
+    if isinstance(days_src, list) and len(days_src) == 7:
+        out["days"] = [bool(x) for x in days_src]
+    else:
+        out["days"] = list(d["days"])
+    periods = []
+    rawp = raw.get("periods")
+    if isinstance(rawp, list):
+        for item in rawp:
+            if not isinstance(item, dict):
+                continue
+            s = _hhmm_to_min(item.get("start"), 8 * 60 + 30)
+            e = _hhmm_to_min(item.get("end"), 11 * 60 + 30)
+            if s < e:
+                periods.append({"start": _min_to_hhmm(s), "end": _min_to_hhmm(e)})
+    if not periods:
+        periods = [dict(p) for p in d["periods"]]
+    out["periods"] = periods
+    extras = []
+    rawd = raw.get("extra_dates")
+    if isinstance(rawd, (list, tuple, set)):
+        for x in rawd:
+            try:
+                dt = datetime.datetime.strptime(str(x).strip(), "%Y-%m-%d").date()
+                extras.append(dt.strftime("%Y-%m-%d"))
+            except Exception:
+                pass
+    out["extra_dates"] = sorted(set(extras))
+    return out
+
+
+def parse_extra_dates(text):
+    """把逗号/空格分隔的日期字符串转成 YYYY-MM-DD 列表；有非法日期时抛 ValueError。"""
+    if isinstance(text, (list, tuple)):
+        tokens = [str(x) for x in text]
+    else:
+        tokens = str(text or "").replace("，", ",").replace("、", ",").replace("\n", ",").split(",")
+    out = []
+    bad = []
+    for tok in tokens:
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            dt = datetime.datetime.strptime(tok, "%Y-%m-%d").date()
+            out.append(dt.strftime("%Y-%m-%d"))
+        except Exception:
+            bad.append(tok)
+    if bad:
+        raise ValueError("、".join(bad))
+    return sorted(set(out))
 
 
 def normalize_reminders(raw):
@@ -917,6 +1037,7 @@ class PetWindow(QWidget):
         self._xmas_snow_acc = 0.0
         saved_x = None
         self.reminders = normalize_reminders(None)
+        self.reminder_schedule = normalize_schedule(None)
         try:
             with open(self.cfg_file, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
@@ -934,6 +1055,7 @@ class PetWindow(QWidget):
             if self.lion_hat:
                 self.xmas = False
             self.reminders = normalize_reminders(cfg.get("reminders"))
+            self.reminder_schedule = normalize_schedule(cfg.get("reminder_schedule"))
             saved_x = cfg.get("x")
             saved_skin = cfg.get("skin")
             if saved_skin in self.skins:
@@ -2517,7 +2639,8 @@ class PetWindow(QWidget):
                            "best_whack": int(getattr(self, "best_whack", 0)),
                            "kb_mode": bool(self.kb_mode), "xmas": bool(getattr(self, "xmas", False)),
                            "lion_hat": bool(getattr(self, "lion_hat", False)),
-                           "reminders": normalize_reminders(getattr(self, "reminders", None))},
+                           "reminders": normalize_reminders(getattr(self, "reminders", None)),
+                           "reminder_schedule": normalize_schedule(getattr(self, "reminder_schedule", None))},
                           f, ensure_ascii=False)
         except Exception:
             pass
@@ -2671,8 +2794,43 @@ class PetWindow(QWidget):
             else:
                 self._rem_next[k] = float("inf")
 
-    def _tick_reminders(self):
+    def _reminder_schedule_allowed(self, now=None):
+        """当前时刻是否允许弹健康提醒：按提醒日、时间段、法定/额外日期判断。"""
+        sch = getattr(self, "reminder_schedule", None) or normalize_schedule(None)
+        if not sch.get("on", True):
+            return True
+        dt = now or datetime.datetime.now()
+        key = dt.strftime("%Y-%m-%d")
+        extras = set(sch.get("extra_dates") or [])
+        if key in extras:
+            day_ok = True
+        elif sch.get("holidays", True) and key in REMINDER_HOLIDAYS:
+            day_ok = True
+        else:
+            days = sch.get("days") or []
+            day_ok = bool(days[dt.weekday()]) if len(days) == 7 else False
+        if not day_ok:
+            return False
+        total = dt.hour * 60 + dt.minute
+        for p in sch.get("periods") or []:
+            s = _hhmm_to_min(p.get("start"), 8 * 60 + 30)
+            e = _hhmm_to_min(p.get("end"), 11 * 60 + 30)
+            if s <= total < e:
+                return True
+        return False
+
+    def _tick_reminders(self, dt=0.0):
         try:
+            # 不在允许的提醒时段：不弹卡片，同时冻结倒计时（下班/夜里/周日的时间不计入间隔）
+            if not self._reminder_schedule_allowed():
+                if dt > 0:
+                    for k, cfg in self.reminders.items():
+                        if not cfg.get("on"):
+                            continue
+                        nxt = self._rem_next.get(k)
+                        if nxt is not None and nxt < 1e15:
+                            self._rem_next[k] = nxt + dt
+                return
             if getattr(self, "_reminder_card", None) is not None:
                 return
             if self.state in ("drag", "fall", "hang", "game", "bombgame", "badminton",
@@ -2753,13 +2911,13 @@ class PetWindow(QWidget):
             return
         self._rem_settings_open = True
         try:
-            dlg = ReminderSettingsDialog(self, self.reminders)
+            dlg = ReminderSettingsDialog(self, self.reminders, self.reminder_schedule)
             if dlg.exec_() == QDialog.Accepted and dlg.values is not None:
-                self.apply_reminder_settings(dlg.values)
+                self.apply_reminder_settings(dlg.values, dlg.schedule_values)
         finally:
             self._rem_settings_open = False
 
-    def apply_reminder_settings(self, values):
+    def apply_reminder_settings(self, values, schedule=None):
         card = getattr(self, "_reminder_card", None)
         self._reminder_card = None
         if card is not None:
@@ -2768,6 +2926,8 @@ class PetWindow(QWidget):
             except Exception:
                 pass
         self.reminders = normalize_reminders(values)
+        if schedule is not None:
+            self.reminder_schedule = normalize_schedule(schedule)
         self._rem_init_due()
         self._save_config()
         self.say("健康提醒设置好啦～", 2.2)
@@ -3570,7 +3730,7 @@ class PetWindow(QWidget):
         self.time += dt
         self.state_t += dt
         self._tick_stats(dt)
-        self._tick_reminders()
+        self._tick_reminders(dt)
         self._cursor = QCursor.pos()
 
         handler = getattr(self, "_tick_" + self.state, None)
@@ -11564,25 +11724,32 @@ class ReminderCard(QWidget):
 
 
 class ReminderSettingsDialog(QDialog):
-    """健康提醒设置：久坐 / 喝水 / 护眼 的开关与间隔分钟。"""
+    """健康提醒设置：久坐 / 喝水 / 护眼 的开关与间隔分钟，以及提醒时段规则。"""
 
-    def __init__(self, pet, reminders):
+    def __init__(self, pet, reminders, schedule=None):
         super().__init__(None, Qt.Dialog | Qt.WindowStaysOnTopHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.pet = pet
         self.values = None
+        self.schedule_values = None
         self.setWindowTitle("健康提醒设置")
-        self.setFixedWidth(460)
+        self.setFixedWidth(500)
         self.setStyleSheet(
             "QDialog { background-color: #ffffff; }"
             "QLabel { color: #24344f; font-family: 'Microsoft YaHei'; }"
             "QLabel#dlgtitle { font-size: 19px; font-weight: bold; color: #14284a; }"
             "QLabel#dlgsub { font-size: 12px; color: #5d7597; }"
             "QLabel#itemdesc { font-size: 12px; color: #7a90ad; }"
+            "QLabel#seclbl { font-size: 13px; font-weight: bold; color: #17325a; }"
             "QFrame#item { background: #f7faff; border: 1px solid #e0ecfb; border-radius: 12px; }"
             "QCheckBox { font-family: 'Microsoft YaHei'; font-size: 14px; font-weight: bold; color: #203654; spacing: 8px; }"
-            "QSpinBox { font-family: 'Microsoft YaHei'; font-size: 13px; color: #24344f; background: #ffffff; "
+            "QCheckBox#daychk { font-size: 12px; font-weight: normal; color: #2b3a55; spacing: 3px; }"
+            "QCheckBox#periodchk { font-size: 13px; font-weight: bold; color: #203654; spacing: 6px; }"
+            "QSpinBox, QTimeEdit { font-family: 'Microsoft YaHei'; font-size: 13px; color: #24344f; background: #ffffff; "
             "border: 1px solid #c5d7ef; border-radius: 7px; padding: 4px 8px; }"
-            "QSpinBox:disabled { color: #9aa9bd; background: #f1f4f9; }"
+            "QSpinBox:disabled, QTimeEdit:disabled { color: #9aa9bd; background: #f1f4f9; }"
+            "QLineEdit { font-family: 'Microsoft YaHei'; font-size: 12px; color: #24344f; background: #ffffff; "
+            "border: 1px solid #c5d7ef; border-radius: 7px; padding: 4px 8px; }"
+            "QLineEdit:disabled { color: #9aa9bd; background: #f1f4f9; }"
             "QPushButton { font-family: 'Microsoft YaHei'; font-size: 13px; padding: 7px 16px; "
             "border-radius: 8px; border: 1px solid #c5d5ea; background: #f4f8ff; color: #2b3a55; }"
             "QPushButton:hover { background: #e3efff; }"
@@ -11590,6 +11757,7 @@ class ReminderSettingsDialog(QDialog):
             "QPushButton#savebtn:hover { background: #2f6de0; }"
         )
         cfg = normalize_reminders(reminders)
+        sch = normalize_schedule(schedule if schedule is not None else getattr(pet, "reminder_schedule", None))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 18)
         lay.setSpacing(10)
@@ -11640,6 +11808,98 @@ class ReminderSettingsDialog(QDialog):
             self._checks[kind] = chk
             self._spins[kind] = spin
 
+        # ---- 提醒时段规则
+        fr = QFrame(self)
+        fr.setObjectName("item")
+        sv = QVBoxLayout(fr)
+        sv.setContentsMargins(14, 10, 14, 10)
+        sv.setSpacing(7)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.chk_sched = QCheckBox("仅在设定时段提醒", fr)
+        self.chk_sched.setChecked(bool(sch["on"]))
+        self.lbl_sched_hint = QLabel("其他时间不提醒，倒计时暂停", fr)
+        self.lbl_sched_hint.setObjectName("itemdesc")
+        top.addWidget(self.chk_sched)
+        top.addWidget(self.lbl_sched_hint)
+        top.addStretch(1)
+        sv.addLayout(top)
+
+        self._sched_widgets = []
+        day_row = QHBoxLayout()
+        day_row.setSpacing(6)
+        dlbl = QLabel("提醒日", fr)
+        day_row.addWidget(dlbl)
+        day_row.addSpacing(4)
+        self._day_checks = []
+        for i, nm in enumerate(("周一", "周二", "周三", "周四", "周五", "周六", "周日")):
+            cb = QCheckBox(nm, fr)
+            cb.setObjectName("daychk")
+            cb.setChecked(bool(sch["days"][i]))
+            cb.setToolTip(nm)
+            day_row.addWidget(cb)
+            self._day_checks.append(cb)
+            self._sched_widgets.append(cb)
+        day_row.addStretch(1)
+        sv.addLayout(day_row)
+
+        self._period_checks = []
+        self._period_times = []
+        defaults = [(8 * 60 + 30, 11 * 60 + 30), (14 * 60, 17 * 60 + 30)]
+        periods = sch["periods"]
+        for idx, pname in enumerate(("时段一", "时段二")):
+            has = idx < len(periods)
+            s_txt = periods[idx]["start"] if has else _min_to_hhmm(defaults[idx][0])
+            e_txt = periods[idx]["end"] if has else _min_to_hhmm(defaults[idx][1])
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            cb = QCheckBox(pname, fr)
+            cb.setObjectName("periodchk")
+            cb.setChecked(has)
+            sm = _hhmm_to_min(s_txt, defaults[idx][0])
+            em = _hhmm_to_min(e_txt, defaults[idx][1])
+            st = QTimeEdit(QTime(sm // 60, sm % 60), fr)
+            en = QTimeEdit(QTime(em // 60, em % 60), fr)
+            for te in (st, en):
+                te.setDisplayFormat("HH:mm")
+                te.setFixedWidth(86)
+                te.setEnabled(has)
+            cb.toggled.connect(st.setEnabled)
+            cb.toggled.connect(en.setEnabled)
+            row.addWidget(cb)
+            row.addSpacing(4)
+            row.addWidget(st)
+            row.addWidget(QLabel("至", fr))
+            row.addWidget(en)
+            row.addStretch(1)
+            sv.addLayout(row)
+            self._period_checks.append(cb)
+            self._period_times.append((st, en))
+            self._sched_widgets.extend([cb, st, en])
+
+        self.chk_holidays = QCheckBox("法定节假日也提醒（内置 2026–2027 年放假安排）", fr)
+        self.chk_holidays.setObjectName("periodchk")
+        self.chk_holidays.setChecked(bool(sch["holidays"]))
+        sv.addWidget(self.chk_holidays)
+        self._sched_widgets.append(self.chk_holidays)
+
+        extra_row = QHBoxLayout()
+        extra_row.setSpacing(6)
+        elbl = QLabel("额外提醒日", fr)
+        extra_row.addWidget(elbl)
+        self.edit_extra = QLineEdit(fr)
+        self.edit_extra.setPlaceholderText("选填，如 2028-01-01, 2028-02-05")
+        self.edit_extra.setText(", ".join(sch.get("extra_dates") or []))
+        extra_row.addWidget(self.edit_extra, 1)
+        sv.addLayout(extra_row)
+        self._sched_widgets.append(self.edit_extra)
+        self.lbl_sched_extra_hint = QLabel("额外提醒日按此时段提醒，多个日期用逗号隔开", fr)
+        self.lbl_sched_extra_hint.setObjectName("itemdesc")
+        sv.addWidget(self.lbl_sched_extra_hint)
+        self.chk_sched.toggled.connect(self._set_schedule_enabled)
+        self._set_schedule_enabled(self.chk_sched.isChecked())
+        lay.addWidget(fr)
+
         lay.addSpacing(2)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -11661,15 +11921,75 @@ class ReminderSettingsDialog(QDialog):
         geo = QApplication.primaryScreen().availableGeometry()
         self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
 
+    def _set_schedule_enabled(self, on=False):
+        on = bool(on)
+        for cb in self._day_checks:
+            cb.setEnabled(on)
+        for i, cb in enumerate(self._period_checks):
+            cb.setEnabled(on)
+            st, en = self._period_times[i]
+            st.setEnabled(on and cb.isChecked())
+            en.setEnabled(on and cb.isChecked())
+        self.chk_holidays.setEnabled(on)
+        self.edit_extra.setEnabled(on)
+
     def _restore_defaults(self):
         for k, d in DEFAULT_REMINDERS.items():
             self._checks[k].setChecked(bool(d["on"]))
             self._spins[k].setValue(int(d["min"]))
+        dsch = normalize_schedule(None)
+        self.chk_sched.setChecked(True)
+        for i, cb in enumerate(self._day_checks):
+            cb.setChecked(bool(dsch["days"][i]))
+        for i, (st, en) in enumerate(self._period_times):
+            p = dsch["periods"][i]
+            sm = _hhmm_to_min(p["start"], 8 * 60 + 30)
+            em = _hhmm_to_min(p["end"], 11 * 60 + 30)
+            self._period_checks[i].setChecked(True)
+            st.setTime(QTime(sm // 60, sm % 60))
+            en.setTime(QTime(em // 60, em % 60))
+        self.chk_holidays.setChecked(True)
+        self.edit_extra.setText("")
+        self._set_schedule_enabled(True)
 
     def _on_save(self):
         vals = {}
         for k in ("stand", "water", "eye"):
             vals[k] = {"on": bool(self._checks[k].isChecked()), "min": int(self._spins[k].value())}
+        sch_on = bool(self.chk_sched.isChecked())
+        days = [bool(cb.isChecked()) for cb in self._day_checks]
+        periods = []
+        for idx, (st, en) in enumerate(self._period_times):
+            if not self._period_checks[idx].isChecked():
+                continue
+            sm = st.time().hour() * 60 + st.time().minute()
+            em = en.time().hour() * 60 + en.time().minute()
+            if em <= sm:
+                if sch_on:
+                    QMessageBox.warning(self, "时间设置不对",
+                                        f"「时段{'一二'[idx]}」的结束时间要晚于开始时间哦。")
+                    return
+                continue
+            periods.append({"start": _min_to_hhmm(sm), "end": _min_to_hhmm(em)})
+        if sch_on:
+            if not periods:
+                QMessageBox.warning(self, "没有提醒时段",
+                                    "至少勾选一个提醒时段，或取消「仅在设定时段提醒」。")
+                return
+            if not any(days) and not self.chk_holidays.isChecked():
+                QMessageBox.warning(self, "没有提醒日",
+                                    "至少勾选一个提醒日，或勾选「法定节假日也提醒」。")
+                return
+        try:
+            extra = parse_extra_dates(self.edit_extra.text())
+        except ValueError as ex:
+            QMessageBox.warning(self, "日期格式不对",
+                                f"额外提醒日期格式不对：{ex}\n请按 YYYY-MM-DD 填写，例如 2028-01-01，多个用逗号隔开。")
+            return
+        self.schedule_values = normalize_schedule({
+            "on": sch_on, "days": days, "periods": periods,
+            "holidays": bool(self.chk_holidays.isChecked()), "extra_dates": extra,
+        })
         self.values = normalize_reminders(vals)
         self.accept()
 
