@@ -101,7 +101,7 @@ else:
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
 # ---------------------------------------------------------------- 版本与更新
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "Mr-zhang-winner/BigFatFish"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
@@ -525,6 +525,7 @@ HELP_TEXT = ("左键点我：点头顶摸头 / 点脸害羞 / 点尾巴会生气
              "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式、今日陪伴报告、健康提醒设置、检查更新\n"
              "健康提醒：久坐/喝水/护眼会弹出小卡片提醒，可设开关与间隔\n"
              "键盘模式：我坐在小电脑桌前，你敲键盘我就敲键盘，你动鼠标我就握鼠标；太久没动静我会趴在桌上打瞌睡，一敲键盘或动鼠标就醒\n"
+             "右键最下面可以重启大肥鱼或退出\n"
              "太久不理我，我会去角落生闷气哦")
 
 MENU_QSS = """
@@ -1257,6 +1258,7 @@ class PetWindow(QWidget):
         m.addAction("使用帮助", self._menu_help)
         m.addAction(f"检查更新（当前 v{APP_VERSION}）", self._menu_check_update)
         m.addSeparator()
+        m.addAction("重启大肥鱼", self._restart_now)
         m.addAction("退出", self._quit)
         m.aboutToShow.connect(self._on_menu_show)
         m.aboutToHide.connect(self._on_menu_hide)
@@ -2306,6 +2308,40 @@ class PetWindow(QWidget):
         self.say(random.choice(LINES_SKIN), 2.2)
         self.last_interaction = self.time
         self._save_config()
+
+    def _restart_launch_command(self):
+        """返回重启时要启动的 (可执行文件, 参数列表, 工作目录)。"""
+        if getattr(sys, "frozen", False):
+            exe = os.path.abspath(sys.executable)
+            return exe, [], os.path.dirname(exe) or BASE_DIR
+        py = os.path.abspath(sys.executable)
+        if os.name == "nt":
+            cand = os.path.join(os.path.dirname(py), "pythonw.exe")
+            if os.path.basename(py).lower() == "python.exe" and os.path.isfile(cand):
+                py = cand
+        script = os.path.join(BASE_DIR, "main.py")
+        if not os.path.isfile(script):
+            script = os.path.abspath(__file__)
+        return py, [script], BASE_DIR
+
+    def _restart_now(self):
+        if self.state in ("drag", "fall", "hang"):
+            return
+        try:
+            exe, args, cwd = self._restart_launch_command()
+            bat = os.path.join(tempfile.gettempdir(), f"ohjingjing_restart_{os.getpid()}.bat")
+            prepare_restart_script(exe, args, cwd, os.getpid(), bat)
+            flags = 0
+            flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                ["cmd", "/c", bat], creationflags=flags, close_fds=True, cwd=tempfile.gettempdir(),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            self.say("重启没成功…先手动重新打开我吧！", 2.8)
+            return
+        QTimer.singleShot(250, self._quit)
 
     def _quit(self):
         self._stop_kb_hook()
@@ -11276,6 +11312,34 @@ def find_update_root(extract_dir):
         if "大肥鱼桌宠.exe" in files and "_internal" in dirs:
             return root
     return None
+
+
+def prepare_restart_script(exe, args, cwd, pid, bat_path):
+    """生成重启脚本：等旧进程退出后，再启动一个新的桌宠进程（避免抢单实例锁）。"""
+    def esc(p):
+        return os.path.abspath(str(p)).replace("%", "%%")
+
+    target = '"%s"' % esc(exe)
+    for a in args or ():
+        target += ' "%s"' % esc(a)
+    cmdline = 'start "" /D "%s" %s' % (esc(cwd), target)
+    script = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal EnableExtensions\r\n"
+        ":wait\r\n"
+        f'tasklist /FI "PID eq {int(pid)}" /FO CSV /NH 2>nul | findstr /C:"\\"{int(pid)}\\"" >nul\r\n'
+        "if not errorlevel 1 (\r\n"
+        "  ping -n 1 127.0.0.1 >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
+        "ping -n 1 127.0.0.1 >nul\r\n"
+        f"{cmdline}\r\n"
+        "exit /b 0\r\n"
+    )
+    with open(bat_path, "w", encoding="utf-8", newline="") as f:
+        f.write(script)
+    return bat_path
 
 
 def prepare_update_script(new_root, install_dir, pid, tmp_dir):
