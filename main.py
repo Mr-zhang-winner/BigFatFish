@@ -14,6 +14,7 @@
   小游戏     接白米饭：从屏幕上方掉落白米饭，按住肥鱼左右拖动接住，按得分给出不同反应
 """
 import ctypes
+import datetime
 import json
 import math
 import os
@@ -55,13 +56,18 @@ from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
+    QCheckBox,
     QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
@@ -95,7 +101,7 @@ else:
 ASSET_DIR = os.path.join(BASE_DIR, "assets")
 
 # ---------------------------------------------------------------- 版本与更新
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "Mr-zhang-winner/BigFatFish"
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
@@ -516,7 +522,8 @@ EMOTE_LINES = {
 }
 HELP_TEXT = ("左键点我：点头顶摸头 / 点脸害羞 / 点尾巴会生气\n"
              "双击：喂大白饭\n按住拖动：拎起来；拖到屏幕顶边会荡秋千；甩太快会头晕\n"
-             "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式、检查更新\n"
+             "右键：喂小鱼干/蛋糕/奶茶、接白米饭/弹弓/羽毛球/魔法棒打靶/弹球打砖块/打地鼠小游戏、让肥鱼去放烟花、肥鱼抛硬币（正反决定）、逗猫棒（吊饭团）、圣诞装扮、醒狮帽、键盘模式、今日陪伴报告、健康提醒设置、检查更新\n"
+             "健康提醒：久坐/喝水/护眼会弹出小卡片提醒，可设开关与间隔\n"
              "键盘模式：我坐在小电脑桌前，你敲键盘我就敲键盘，你动鼠标我就握鼠标；太久没动静我会趴在桌上打瞌睡，一敲键盘或动鼠标就醒\n"
              "太久不理我，我会去角落生闷气哦")
 
@@ -553,6 +560,156 @@ def lerp(a, b, k):
 def config_path():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "OhJingJingPet", "config.json")
+
+
+# ---------------------------------------------------------------- 陪伴统计 & 健康提醒
+STATS_SCHEMA_VERSION = 1
+DEFAULT_REMINDERS = {
+    "stand": {"on": True, "min": 60},
+    "water": {"on": True, "min": 60},
+    "eye": {"on": True, "min": 20},
+}
+REMINDER_LIMITS = {"stand": (15, 180), "water": (15, 180), "eye": (10, 120)}
+GAME_LABELS = {
+    "rice": "接白米饭", "bomb": "弹弹堂", "sling": "弹弓弹肥鱼",
+    "badminton": "打羽毛球", "magic": "魔法棒打靶", "breakout": "弹球打砖块",
+    "whack": "打地鼠",
+}
+REMINDER_SPECS = {
+    "stand": {
+        "title": "起来走走吧", "sub": "大肥鱼 · 久坐提醒",
+        "msg": "已经连续专注很久啦！站起来伸个懒腰、走两步，让身体放松一下。",
+        "primary": "起来走走了", "secondary": "10 分钟后再提醒",
+        "say": "坐太久啦，起来走两步吧～",
+        "done": "起来活动过啦，身体轻松多了吧～",
+    },
+    "water": {
+        "title": "该喝水啦", "sub": "大肥鱼 · 喝水提醒",
+        "msg": "忙起来容易忘记喝水～去接一杯温水，顺便活动一下肩膀吧。",
+        "primary": "喝过了，记一杯", "secondary": "10 分钟后再提醒",
+        "say": "忙了这么久，该喝口水啦～",
+        "done": "咕咚咕咚～记下一杯水啦，今天第 {n} 杯！",
+    },
+    "eye": {
+        "title": "让眼睛歇 20 秒", "sub": "大肥鱼 · 护眼提醒",
+        "msg": "看向 6 米外（或窗外），放松眼睛 20 秒，大肥鱼陪你一起数～",
+        "primary": "开始远眺 20 秒", "secondary": "10 分钟后再提醒",
+        "say": "看屏幕好久啦，让眼睛歇 20 秒吧～",
+        "done": "眼睛休息好啦～看东西是不是更清楚啦？",
+    },
+}
+
+
+def normalize_reminders(raw):
+    """把配置里的提醒设置整理成固定结构，缺项补默认值并限幅。"""
+    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    for k, d in DEFAULT_REMINDERS.items():
+        src = raw.get(k)
+        src = src if isinstance(src, dict) else {}
+        lo, hi = REMINDER_LIMITS[k]
+        try:
+            m = int(src.get("min", d["min"]))
+        except Exception:
+            m = d["min"]
+        out[k] = {"on": bool(src.get("on", d["on"])), "min": int(clamp(m, lo, hi))}
+    return out
+
+
+def new_day_stats():
+    return {
+        "companion": 0.0, "active": 0.0, "longest_focus": 0.0, "rests": 0,
+        "hourly": [0.0] * 24, "feeds": 0, "games": 0,
+        "game_rounds": {}, "game_best": {},
+        "coin_flips": 0, "coin_heads": 0, "coin_tails": 0,
+        "water": 0, "stand": 0, "eye": 0,
+    }
+
+
+def merge_day_stats(d):
+    base = new_day_stats()
+    if not isinstance(d, dict):
+        return base
+    for k, v in base.items():
+        if k not in d:
+            d[k] = v
+        elif isinstance(v, dict) and not isinstance(d.get(k), dict):
+            d[k] = v
+        elif k == "hourly":
+            h = d.get(k)
+            if not isinstance(h, list) or len(h) != 24:
+                d[k] = [0.0] * 24
+    return d
+
+
+def load_stats_file(path):
+    data = {"version": STATS_SCHEMA_VERSION, "days": {}}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict) and isinstance(raw.get("days"), dict):
+            data = raw
+    except Exception:
+        pass
+    days = data.get("days")
+    if not isinstance(days, dict):
+        days = {}
+    # 只保留形如 YYYY-MM-DD 的日期键，并补齐缺省字段
+    clean = {}
+    for k, v in days.items():
+        if isinstance(k, str) and len(k) == 10 and isinstance(v, dict):
+            clean[k] = merge_day_stats(v)
+    data["days"] = clean
+    data["version"] = STATS_SCHEMA_VERSION
+    return data
+
+
+def save_stats_file(path, data):
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def today_key(offset_days=0):
+    return (datetime.date.today() + datetime.timedelta(days=offset_days)).strftime("%Y-%m-%d")
+
+
+def get_idle_seconds():
+    """Windows 下读取系统自上次键盘/鼠标输入以来的秒数；失败时按 0 处理。"""
+    if os.name != "nt":
+        return 0.0
+    try:
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+        lii = _LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if not user32.GetLastInputInfo(ctypes.byref(lii)):
+            return 0.0
+        tick = kernel32.GetTickCount() & 0xFFFFFFFF
+        diff = (tick - lii.dwTime) & 0xFFFFFFFF
+        return max(0.0, diff / 1000.0)
+    except Exception:
+        return 0.0
+
+
+def fmt_minutes(sec):
+    """把秒数格式化成好读的时长文本。"""
+    m = int(round(float(sec or 0.0) / 60.0))
+    if m < 1:
+        return "不足 1 分钟" if float(sec or 0.0) > 0 else "0 分钟"
+    if m < 60:
+        return f"{m} 分钟"
+    h, mm = divmod(m, 60)
+    return f"{h} 小时" if mm == 0 else f"{h} 小时 {mm:02d} 分"
 
 
 class Particle:
@@ -758,6 +915,7 @@ class PetWindow(QWidget):
         self.lion_hat = False
         self._xmas_snow_acc = 0.0
         saved_x = None
+        self.reminders = normalize_reminders(None)
         try:
             with open(self.cfg_file, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
@@ -774,6 +932,7 @@ class PetWindow(QWidget):
             self.lion_hat = bool(cfg.get("lion_hat", False))
             if self.lion_hat:
                 self.xmas = False
+            self.reminders = normalize_reminders(cfg.get("reminders"))
             saved_x = cfg.get("x")
             saved_skin = cfg.get("skin")
             if saved_skin in self.skins:
@@ -785,6 +944,19 @@ class PetWindow(QWidget):
         self.state = "idle"
         self.state_t = 0.0
         self.time = 0.0
+
+        # ---- 陪伴统计 & 健康提醒状态
+        self.stats_file = os.path.join(os.path.dirname(os.path.abspath(self.cfg_file)), "stats.json")
+        self.stats = load_stats_file(self.stats_file)
+        self._stats_day = today_key()
+        self._stats_tick_acc = 0.0
+        self._stats_save_acc = 0.0
+        self._stats_dirty = False
+        self._stats_streak = 0.0
+        self._report_dialog = None
+        self._reminder_card = None
+        self._rem_next = {}
+        self._rem_init_due()
         self.flip = 1
         self.bubble = None
         self.particles = []
@@ -1051,6 +1223,9 @@ class PetWindow(QWidget):
         self._kb_action.triggered.connect(self._set_kb_mode)
         m.addAction(self._kb_action)
         m.addSeparator()
+        m.addAction("今日陪伴报告", self._menu_daily_report)
+        m.addAction("健康提醒设置…", self._menu_reminder_settings)
+        m.addSeparator()
         m.addAction("哄她睡觉", self._menu_sleep)
         m.addAction("叫醒她", self._menu_wake)
         m.addAction("回家（站到屏幕底边）", self._menu_home)
@@ -1312,6 +1487,7 @@ class PetWindow(QWidget):
         if info:
             best_val = max(int(info.get("best", 0) or 0), int(info.get("score", 0) or 0))
             self.best_badminton = max(int(getattr(self, "best_badminton", 0) or 0), best_val)
+            self._record_game("badminton", info.get("score", 0), info.get("aborted"))
         self._save_config()
         self.show()
         self.raise_()
@@ -1406,6 +1582,7 @@ class PetWindow(QWidget):
         if info:
             best_val = max(int(info.get("score", 0) or 0), int(info.get("best", 0) or 0))
             self.best_magic = max(int(getattr(self, "best_magic", 0) or 0), best_val)
+            self._record_game("magic", info.get("score", 0), info.get("aborted"))
         self._save_config()
         self.show()
         self.raise_()
@@ -1515,6 +1692,7 @@ class PetWindow(QWidget):
         if info:
             best_val = max(int(info.get("best", 0) or 0), int(info.get("score", 0) or 0))
             self.best_breakout = max(int(getattr(self, "best_breakout", 0) or 0), best_val)
+            self._record_game("breakout", info.get("score", 0), info.get("aborted"))
         self._save_config()
         self.show()
         self.raise_()
@@ -1626,6 +1804,7 @@ class PetWindow(QWidget):
         if info:
             best_val = max(int(info.get("best", 0) or 0), int(info.get("score", 0) or 0))
             self.best_whack = max(int(getattr(self, "best_whack", 0) or 0), best_val)
+            self._record_game("whack", info.get("score", 0), info.get("aborted"))
         self._save_config()
         self.show()
         self.raise_()
@@ -1817,6 +1996,8 @@ class PetWindow(QWidget):
         self._last_t = time.perf_counter()
         last = (info or {}).get("last")
         cnt = int((info or {}).get("count", 0) or 0)
+        if cnt > 0:
+            self._record_coin(info or {})
         if cnt > 0 and last in ("正", "反"):
             if last == "正":
                 line = random.choice(["硬币抛到正面啦～那就这么定！", "是正面！听硬币的，就选它吧～"])
@@ -1883,8 +2064,10 @@ class PetWindow(QWidget):
             best_val = max(int(info.get("score", 0) or 0), int(info.get("best", 0) or 0))
             if info.get("mode") == "sling":
                 self.best_sling = max(int(getattr(self, "best_sling", 0) or 0), best_val)
+                self._record_game("sling", info.get("score", 0), info.get("aborted"))
             else:
                 self.best_bomb = max(int(getattr(self, "best_bomb", 0) or 0), best_val)
+                self._record_game("bomb", info.get("score", 0), info.get("aborted"))
         self._save_config()
         self.show()
         self.raise_()
@@ -2127,6 +2310,20 @@ class PetWindow(QWidget):
     def _quit(self):
         self._stop_kb_hook()
         self._close_overlay()
+        self._flush_stats()
+        try:
+            card = getattr(self, "_reminder_card", None)
+            if card is not None:
+                self._reminder_card = None
+                card.close_silent()
+        except Exception:
+            pass
+        try:
+            dlg = getattr(self, "_report_dialog", None)
+            if dlg is not None:
+                dlg.close()
+        except Exception:
+            pass
         self._save_config()
         if self._tray:
             self._tray.hide()
@@ -2283,10 +2480,261 @@ class PetWindow(QWidget):
                            "best_breakout": int(getattr(self, "best_breakout", 0)),
                            "best_whack": int(getattr(self, "best_whack", 0)),
                            "kb_mode": bool(self.kb_mode), "xmas": bool(getattr(self, "xmas", False)),
-                           "lion_hat": bool(getattr(self, "lion_hat", False))},
+                           "lion_hat": bool(getattr(self, "lion_hat", False)),
+                           "reminders": normalize_reminders(getattr(self, "reminders", None))},
                           f, ensure_ascii=False)
         except Exception:
             pass
+
+    # ------------------------------------------------------------ 陪伴统计
+    def _stats_day_data(self, day=None):
+        day = day or today_key()
+        days = self.stats.setdefault("days", {})
+        d = days.get(day)
+        if not isinstance(d, dict):
+            d = new_day_stats()
+            days[day] = d
+        else:
+            d = merge_day_stats(d)
+        return d
+
+    def _roll_stats_day(self):
+        k = today_key()
+        if k != self._stats_day:
+            self._stats_day = k
+            self._stats_streak = 0.0
+            self._stats_tick_acc = 0.0
+            self._stats_dirty = True
+            self._stats_day_data(k)
+
+    def _record_event(self, key, n=1):
+        try:
+            self._roll_stats_day()
+            d = self._stats_day_data()
+            d[key] = int(d.get(key, 0) or 0) + int(n)
+            self._stats_dirty = True
+        except Exception:
+            pass
+
+    def _record_coin(self, info):
+        try:
+            self._roll_stats_day()
+            d = self._stats_day_data()
+            cnt = int(info.get("count", 0) or 0)
+            if cnt <= 0:
+                return
+            d["coin_flips"] = int(d.get("coin_flips", 0) or 0) + cnt
+            d["coin_heads"] = int(d.get("coin_heads", 0) or 0) + int(info.get("heads", 0) or 0)
+            d["coin_tails"] = int(d.get("coin_tails", 0) or 0) + int(info.get("tails", 0) or 0)
+            self._stats_dirty = True
+        except Exception:
+            pass
+
+    def _record_game(self, game, score=0, aborted=False):
+        if aborted:
+            return
+        try:
+            self._roll_stats_day()
+            d = self._stats_day_data()
+            d["games"] = int(d.get("games", 0) or 0) + 1
+            rounds = d.setdefault("game_rounds", {})
+            rounds[game] = int(rounds.get(game, 0) or 0) + 1
+            bests = d.setdefault("game_best", {})
+            sc = int(score or 0)
+            if game not in bests:
+                bests[game] = 0
+            if sc > int(bests.get(game, 0) or 0):
+                bests[game] = sc
+            self._stats_dirty = True
+        except Exception:
+            pass
+
+    def _tick_stats(self, dt):
+        try:
+            self._roll_stats_day()
+            d = self._stats_day_data()
+            d["companion"] = float(d.get("companion", 0.0) or 0.0) + dt
+            self._stats_tick_acc += dt
+            if self._stats_tick_acc >= 1.0:
+                step = int(self._stats_tick_acc)
+                self._stats_tick_acc -= step
+                idle = get_idle_seconds()
+                if idle < 60.0:
+                    d["active"] = float(d.get("active", 0.0) or 0.0) + step
+                    self._stats_streak += step
+                    if self._stats_streak > float(d.get("longest_focus", 0.0) or 0.0):
+                        d["longest_focus"] = self._stats_streak
+                    h = d.get("hourly")
+                    if not isinstance(h, list) or len(h) != 24:
+                        h = [0.0] * 24
+                        d["hourly"] = h
+                    hr = time.localtime().tm_hour
+                    h[hr] = float(h[hr] or 0.0) + step
+                else:
+                    # 短暂停（1~3 分钟）不打断连续专注；离开超过 3 分钟记一次休息并重新计时
+                    if idle >= 180.0:
+                        if self._stats_streak >= 300.0:
+                            d["rests"] = int(d.get("rests", 0) or 0) + 1
+                        self._stats_streak = 0.0
+                self._stats_dirty = True
+            self._stats_save_acc += dt
+            if self._stats_dirty and self._stats_save_acc >= 15.0:
+                self._flush_stats()
+        except Exception:
+            pass
+
+    def _flush_stats(self):
+        try:
+            if not hasattr(self, "stats"):
+                return
+            self.stats["version"] = STATS_SCHEMA_VERSION
+            self.stats["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            save_stats_file(self.stats_file, self.stats)
+            self._stats_dirty = False
+            self._stats_save_acc = 0.0
+        except Exception:
+            pass
+
+    def _menu_daily_report(self):
+        if self.state in ("drag", "fall", "hang"):
+            return
+        self._flush_stats()
+        dlg = getattr(self, "_report_dialog", None)
+        if dlg is not None:
+            try:
+                dlg.show()
+                dlg.raise_()
+                dlg.activateWindow()
+                return
+            except Exception:
+                self._report_dialog = None
+        dlg = ReportDialog(self)
+        self._report_dialog = dlg
+        dlg.finished.connect(self._on_report_closed)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        if not self._bubble_active():
+            self.say("这是今天的陪伴报告，看看吧～", 2.6)
+
+    def _on_report_closed(self, _code=0):
+        dlg = getattr(self, "_report_dialog", None)
+        self._report_dialog = None
+        if dlg is not None:
+            try:
+                dlg.deleteLater()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------ 健康提醒
+    def _rem_init_due(self):
+        self._rem_next = {}
+        for k, cfg in self.reminders.items():
+            if cfg.get("on"):
+                self._rem_next[k] = self.time + float(cfg.get("min", DEFAULT_REMINDERS[k]["min"])) * 60.0
+            else:
+                self._rem_next[k] = float("inf")
+
+    def _tick_reminders(self):
+        try:
+            if getattr(self, "_reminder_card", None) is not None:
+                return
+            if self.state in ("drag", "fall", "hang", "game", "bombgame", "badminton",
+                              "magicgame", "breakout", "whackgame", "fireworks", "coin"):
+                return
+            if getattr(self, "_menu_open", False) or getattr(self, "_rem_settings_open", False):
+                return
+            if getattr(self, "_report_dialog", None) is not None:
+                return
+            for k in ("stand", "water", "eye"):
+                cfg = self.reminders.get(k)
+                if cfg and cfg.get("on") and self.time >= self._rem_next.get(k, float("inf")):
+                    self._trigger_reminder(k)
+                    break
+        except Exception:
+            pass
+
+    def _trigger_reminder(self, kind):
+        spec = REMINDER_SPECS.get(kind)
+        if spec is None:
+            return
+        # 还没到点就跳过（避免重复弹）
+        self._show_reminder_card(kind)
+        try:
+            if not self._bubble_active():
+                self.say(spec["say"], 2.8)
+        except Exception:
+            pass
+
+    def _show_reminder_card(self, kind):
+        card = ReminderCard(self, kind)
+        self._reminder_card = card
+        card.show()
+        card.adjustSize()
+        geo = QApplication.primaryScreen().availableGeometry()
+        x = geo.right() - card.width() - 22
+        y = geo.top() + 26
+        x = max(geo.left() + 8, x)
+        y = max(geo.top() + 8, y)
+        card.move(int(x), int(y))
+        card.raise_()
+
+    def _on_reminder_event(self, kind, action):
+        """提醒卡片的结果：done 记一次完成并重新计时；snooze / closed 推迟 10 分钟。"""
+        if getattr(self, "_reminder_card", None) is not None:
+            self._reminder_card = None
+        cfg = self.reminders.get(kind, DEFAULT_REMINDERS.get(kind))
+        if not cfg:
+            return
+        interval = float(cfg.get("min", DEFAULT_REMINDERS[kind]["min"])) * 60.0
+        if action == "done":
+            key = {"stand": "stand", "water": "water", "eye": "eye"}.get(kind)
+            if key:
+                self._record_event(key)
+            self._flush_stats()
+            self._rem_next[kind] = self.time + interval
+            n = int(self._stats_day_data().get(key, 0) or 0) if key else 0
+            spec = REMINDER_SPECS.get(kind, {})
+            line = spec.get("done", "记下来啦～")
+            try:
+                line = line.format(n=n)
+            except Exception:
+                pass
+            self.say(line, 3.0)
+            if self.state == "idle":
+                try:
+                    self._spawn_hearts(6)
+                except Exception:
+                    pass
+        elif action == "snooze":
+            self._rem_next[kind] = self.time + 600.0
+            self.say("好～10 分钟后再提醒你哦。", 2.2)
+        else:
+            self._rem_next[kind] = self.time + 600.0
+
+    def _menu_reminder_settings(self):
+        if self.state in ("drag", "fall", "hang"):
+            return
+        self._rem_settings_open = True
+        try:
+            dlg = ReminderSettingsDialog(self, self.reminders)
+            if dlg.exec_() == QDialog.Accepted and dlg.values is not None:
+                self.apply_reminder_settings(dlg.values)
+        finally:
+            self._rem_settings_open = False
+
+    def apply_reminder_settings(self, values):
+        card = getattr(self, "_reminder_card", None)
+        self._reminder_card = None
+        if card is not None:
+            try:
+                card.close_silent()
+            except Exception:
+                pass
+        self.reminders = normalize_reminders(values)
+        self._rem_init_due()
+        self._save_config()
+        self.say("健康提醒设置好啦～", 2.2)
 
     # ------------------------------------------------------------ 状态切换
     def _set_state(self, st):
@@ -2776,6 +3224,7 @@ class PetWindow(QWidget):
             self._enter_emote("pat", 1.8, random.choice(LINES_FULL), shake=True)
             return
         self._eat_times.append(now)
+        self._record_event("feeds")
         spec = FOODS.get(self.food, FOODS["rice"])
         self._set_state("eat")
         self._eat_end_said = False
@@ -3084,6 +3533,8 @@ class PetWindow(QWidget):
         self._last_t = now
         self.time += dt
         self.state_t += dt
+        self._tick_stats(dt)
+        self._tick_reminders()
         self._cursor = QCursor.pos()
 
         handler = getattr(self, "_tick_" + self.state, None)
@@ -3721,6 +4172,7 @@ class PetWindow(QWidget):
         self._end_game_input()
         if score > self.best_game:
             self.best_game = score
+        self._record_game("rice", score)
         self._save_config()
         tier = "poor"
         for th, name in GAME_TIERS:
@@ -10154,6 +10606,8 @@ class CoinFlipOverlay(QWidget):
         self._fonts = {}
         self._t = 0.0
         self.count = 0
+        self.heads = 0
+        self.tails = 0
         self.state = "ready"          # ready / tossing / result
         self.outcome = None           # "正" / "反"
         self.toss_t = 0.0
@@ -10237,6 +10691,10 @@ class CoinFlipOverlay(QWidget):
         self.toss_side = random.choice((-1, 1))
         self._turns = random.uniform(3.7, 4.6)
         self._apex = (self.VW / 2.0 - 10.0 + self.toss_side * 14.0, random.uniform(92.0, 132.0))
+        if self.outcome == "正":
+            self.heads += 1
+        else:
+            self.tails += 1
         self.count += 1
         self._sparkles = []
 
@@ -10345,7 +10803,8 @@ class CoinFlipOverlay(QWidget):
         self._timer.stop()
         self.unsetCursor()
         pet = self.pet
-        info = {"mode": "coin", "count": int(self.count), "last": self.outcome, "aborted": False}
+        info = {"mode": "coin", "count": int(self.count), "last": self.outcome, "aborted": False,
+                "heads": int(self.heads), "tails": int(self.tails)}
         self.close()
         try:
             self.deleteLater()
@@ -10870,6 +11329,646 @@ def cleanup_update_temp(max_age_days=3):
                 shutil.rmtree(path, ignore_errors=True)
         except Exception:
             pass
+
+
+class ReminderCard(QWidget):
+    """健康提醒小卡片：显示在屏幕右上角，不抢键盘焦点；支持完成 / 10 分钟后再提醒。"""
+
+    def __init__(self, pet, kind):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.pet = pet
+        self.kind = kind
+        self._done = False
+        self._count_left = 0
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setWindowTitle("大肥鱼健康提醒")
+        self.setFixedWidth(404)
+        self.setStyleSheet(
+            "QFrame#card { background-color: #ffffff; border: 2px solid #cfe3ff; border-radius: 20px; }"
+            "QLabel#title { font-family: 'Microsoft YaHei'; font-size: 18px; font-weight: bold; color: #17325a; }"
+            "QLabel#sub { font-family: 'Microsoft YaHei'; font-size: 11px; color: #7a92b3; }"
+            "QLabel#msg { font-family: 'Microsoft YaHei'; font-size: 13px; color: #2c4263; }"
+            "QLabel#count { font-family: 'Microsoft YaHei'; font-size: 34px; font-weight: bold; color: #2f6de0; }"
+            "QPushButton#primary { font-family: 'Microsoft YaHei'; font-size: 13px; font-weight: bold; color: #ffffff; "
+            "background: #3f7df0; border: none; border-radius: 10px; padding: 8px 12px; }"
+            "QPushButton#primary:hover { background: #2f6de0; }"
+            "QPushButton#primary:disabled { background: #a9c4ef; }"
+            "QPushButton#secondary { font-family: 'Microsoft YaHei'; font-size: 13px; color: #37527a; "
+            "background: #f4f8ff; border: 1px solid #c9daf3; border-radius: 10px; padding: 8px 10px; }"
+            "QPushButton#secondary:hover { background: #e6f0ff; }"
+            "QPushButton#secondary:disabled { color: #a5b4c9; background: #f5f7fb; }"
+            "QPushButton#closebtn { font-family: 'Microsoft YaHei'; font-size: 16px; color: #8da0bd; "
+            "background: transparent; border: none; padding: 0px; }"
+            "QPushButton#closebtn:hover { color: #3f7df0; }"
+        )
+        spec = REMINDER_SPECS.get(kind, REMINDER_SPECS["water"])
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        card = QFrame(self)
+        card.setObjectName("card")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 12, 14)
+        lay.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        ic = QLabel(card)
+        try:
+            pm = pet._skin_pix("pat")
+            ic.setPixmap(pm.scaled(58, 58, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        except Exception:
+            pass
+        ic.setFixedSize(60, 60)
+        ic.setAlignment(Qt.AlignCenter)
+        head.addWidget(ic)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(1)
+        self.lbl_title = QLabel(spec["title"], card)
+        self.lbl_title.setObjectName("title")
+        self.lbl_sub = QLabel(spec["sub"], card)
+        self.lbl_sub.setObjectName("sub")
+        tcol.addWidget(self.lbl_title)
+        tcol.addWidget(self.lbl_sub)
+        head.addLayout(tcol, 1)
+        self.btn_close = QPushButton("×", card)
+        self.btn_close.setObjectName("closebtn")
+        self.btn_close.setFixedSize(24, 24)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.setToolTip("关闭")
+        self.btn_close.clicked.connect(self.close)
+        head.addWidget(self.btn_close, 0, Qt.AlignTop)
+        lay.addLayout(head)
+
+        msg_text = spec["msg"]
+        if kind == "stand":
+            mins = int(getattr(pet, "_stats_streak", 0.0) // 60)
+            if mins >= 1:
+                msg_text = f"已经连续专注 {mins} 分钟啦！起来伸个懒腰、走两步，让身体放松一下吧。"
+        self.lbl_msg = QLabel(msg_text, card)
+        self.lbl_msg.setObjectName("msg")
+        self.lbl_msg.setWordWrap(True)
+        lay.addWidget(self.lbl_msg)
+
+        self.lbl_count = QLabel("20", card)
+        self.lbl_count.setObjectName("count")
+        self.lbl_count.setAlignment(Qt.AlignCenter)
+        self.lbl_count.setVisible(False)
+        lay.addWidget(self.lbl_count)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.btn_primary = QPushButton(spec["primary"], card)
+        self.btn_primary.setObjectName("primary")
+        self.btn_primary.setCursor(Qt.PointingHandCursor)
+        self.btn_primary.clicked.connect(self._on_primary)
+        self.btn_secondary = QPushButton(spec["secondary"], card)
+        self.btn_secondary.setObjectName("secondary")
+        self.btn_secondary.setCursor(Qt.PointingHandCursor)
+        self.btn_secondary.clicked.connect(lambda: self._finish("snooze"))
+        row.addWidget(self.btn_primary, 1)
+        row.addWidget(self.btn_secondary, 0)
+        lay.addLayout(row)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._on_countdown)
+
+    def _on_primary(self):
+        if self.kind != "eye":
+            self._finish("done")
+            return
+        if self._count_left > 0:
+            return
+        self._count_left = 20
+        self.lbl_count.setText("20")
+        self.lbl_count.setVisible(True)
+        self.lbl_msg.setText("看向窗外远处，慢慢呼吸，让眼睛放松下来～")
+        self.btn_primary.setEnabled(False)
+        self.btn_primary.setText("远眺中… 20 秒")
+        self.btn_secondary.setEnabled(False)
+        self._timer.start()
+
+    def _on_countdown(self):
+        self._count_left -= 1
+        if self._count_left > 0:
+            self.lbl_count.setText(str(self._count_left))
+            self.btn_primary.setText(f"远眺中… {self._count_left} 秒")
+            return
+        self.lbl_count.setText("✓")
+        self._timer.stop()
+        self._finish("done")
+
+    def _finish(self, action):
+        if self._done:
+            return
+        self._done = True
+        try:
+            self._timer.stop()
+        except Exception:
+            pass
+        pet = self.pet
+        kind = self.kind
+        self.close()
+        try:
+            pet._on_reminder_event(kind, action)
+        except Exception:
+            pass
+
+    def close_silent(self):
+        self._done = True
+        try:
+            self._timer.stop()
+        except Exception:
+            pass
+        self.close()
+
+    def closeEvent(self, e):
+        if not self._done:
+            self._done = True
+            try:
+                self._timer.stop()
+            except Exception:
+                pass
+            pet = self.pet
+            kind = self.kind
+            QTimer.singleShot(0, lambda: pet._on_reminder_event(kind, "closed"))
+        super().closeEvent(e)
+
+
+class ReminderSettingsDialog(QDialog):
+    """健康提醒设置：久坐 / 喝水 / 护眼 的开关与间隔分钟。"""
+
+    def __init__(self, pet, reminders):
+        super().__init__(None, Qt.Dialog | Qt.WindowStaysOnTopHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
+        self.pet = pet
+        self.values = None
+        self.setWindowTitle("健康提醒设置")
+        self.setFixedWidth(460)
+        self.setStyleSheet(
+            "QDialog { background-color: #ffffff; }"
+            "QLabel { color: #24344f; font-family: 'Microsoft YaHei'; }"
+            "QLabel#dlgtitle { font-size: 19px; font-weight: bold; color: #14284a; }"
+            "QLabel#dlgsub { font-size: 12px; color: #5d7597; }"
+            "QLabel#itemdesc { font-size: 12px; color: #7a90ad; }"
+            "QFrame#item { background: #f7faff; border: 1px solid #e0ecfb; border-radius: 12px; }"
+            "QCheckBox { font-family: 'Microsoft YaHei'; font-size: 14px; font-weight: bold; color: #203654; spacing: 8px; }"
+            "QSpinBox { font-family: 'Microsoft YaHei'; font-size: 13px; color: #24344f; background: #ffffff; "
+            "border: 1px solid #c5d7ef; border-radius: 7px; padding: 4px 8px; }"
+            "QSpinBox:disabled { color: #9aa9bd; background: #f1f4f9; }"
+            "QPushButton { font-family: 'Microsoft YaHei'; font-size: 13px; padding: 7px 16px; "
+            "border-radius: 8px; border: 1px solid #c5d5ea; background: #f4f8ff; color: #2b3a55; }"
+            "QPushButton:hover { background: #e3efff; }"
+            "QPushButton#savebtn { background: #3f7df0; color: #ffffff; border: 1px solid #3f7df0; font-weight: bold; }"
+            "QPushButton#savebtn:hover { background: #2f6de0; }"
+        )
+        cfg = normalize_reminders(reminders)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(10)
+        title = QLabel("健康提醒", self)
+        title.setObjectName("dlgtitle")
+        lay.addWidget(title)
+        sub = QLabel("大肥鱼会在你专注时弹出桌面小卡片，提醒你照顾自己。\n只在本机计时，不联网；提醒出现时可选择完成，或 10 分钟后再提醒。", self)
+        sub.setObjectName("dlgsub")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+
+        info = [
+            ("stand", "久坐提醒", "连续专注一阵后，提醒起来走动、活动身体"),
+            ("water", "喝水提醒", "到点提醒喝一杯水，点「喝过了」会记入今日杯数"),
+            ("eye", "护眼提醒", "每过一段时间提醒远眺 20 秒，点一下卡片会开始 20 秒倒计时"),
+        ]
+        self._checks = {}
+        self._spins = {}
+        for kind, name, desc in info:
+            fr = QFrame(self)
+            fr.setObjectName("item")
+            v = QVBoxLayout(fr)
+            v.setContentsMargins(14, 10, 14, 10)
+            v.setSpacing(4)
+            top = QHBoxLayout()
+            chk = QCheckBox(name, fr)
+            chk.setChecked(bool(cfg[kind]["on"]))
+            lo, hi = REMINDER_LIMITS[kind]
+            lbl_every = QLabel("每", fr)
+            spin = QSpinBox(fr)
+            spin.setRange(lo, hi)
+            spin.setSingleStep(5)
+            spin.setValue(int(cfg[kind]["min"]))
+            spin.setSuffix(" 分钟")
+            spin.setFixedWidth(112)
+            spin.setEnabled(chk.isChecked())
+            chk.toggled.connect(spin.setEnabled)
+            top.addWidget(chk)
+            top.addStretch(1)
+            top.addWidget(lbl_every)
+            top.addWidget(spin)
+            v.addLayout(top)
+            dl = QLabel(desc, fr)
+            dl.setObjectName("itemdesc")
+            dl.setWordWrap(True)
+            v.addWidget(dl)
+            lay.addWidget(fr)
+            self._checks[kind] = chk
+            self._spins[kind] = spin
+
+        lay.addSpacing(2)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        btn_reset = QPushButton("恢复默认", self)
+        btn_reset.clicked.connect(self._restore_defaults)
+        row.addWidget(btn_reset)
+        row.addStretch(1)
+        btn_cancel = QPushButton("取消", self)
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton("保存", self)
+        btn_save.setObjectName("savebtn")
+        btn_save.setDefault(True)
+        btn_save.clicked.connect(self._on_save)
+        row.addWidget(btn_cancel)
+        row.addWidget(btn_save)
+        lay.addLayout(row)
+
+        self.adjustSize()
+        geo = QApplication.primaryScreen().availableGeometry()
+        self.move(geo.center().x() - self.width() // 2, geo.center().y() - self.height() // 2)
+
+    def _restore_defaults(self):
+        for k, d in DEFAULT_REMINDERS.items():
+            self._checks[k].setChecked(bool(d["on"]))
+            self._spins[k].setValue(int(d["min"]))
+
+    def _on_save(self):
+        vals = {}
+        for k in ("stand", "water", "eye"):
+            vals[k] = {"on": bool(self._checks[k].isChecked()), "min": int(self._spins[k].value())}
+        self.values = normalize_reminders(vals)
+        self.accept()
+
+
+class HourlyChart(QWidget):
+    """今日 0~23 点活跃时长柱状图。"""
+
+    def __init__(self, hourly, highlight_hour=None, parent=None):
+        super().__init__(parent)
+        vals = list(hourly or [])
+        vals = [float(v or 0.0) / 60.0 for v in vals[:24]] + [0.0] * max(0, 24 - len(vals))
+        self.vals = vals[:24]   # 秒 → 分钟
+        self.highlight = time.localtime().tm_hour if highlight_hour is None else int(highlight_hour)
+        self.setFixedHeight(132)
+        self.setMinimumWidth(300)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        W, H = max(1, self.width()), max(1, self.height())
+        p.setPen(QPen(QColor("#d9e7fa"), 1))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(QRectF(0.5, 0.5, W - 1.0, H - 1.0), 14, 14)
+        left, right, top, bottom = 36.0, 14.0, 20.0, 22.0
+        pw, ph = W - left - right, H - top - bottom
+        maxv = max(60.0, max(self.vals))
+        maxv = math.ceil(maxv / 30.0) * 30.0
+        p.setFont(QFont("Microsoft YaHei", 8))
+        for frac in (0.0, 0.5, 1.0):
+            y = top + ph * (1.0 - frac)
+            p.setPen(QPen(QColor("#e8f0fb"), 1, Qt.DashLine))
+            p.drawLine(int(left), int(y), int(W - right), int(y))
+            p.setPen(QColor("#8aa0bf"))
+            p.drawText(QRectF(2, y - 8, left - 7, 16), Qt.AlignRight | Qt.AlignVCenter,
+                       f"{int(maxv * frac)}")
+        n = 24
+        gap = 2.0
+        bw = max(2.0, (pw - gap * (n - 1)) / n)
+        for i, v in enumerate(self.vals):
+            x = left + i * (bw + gap)
+            hh = ph * (v / maxv) if maxv > 0 else 0.0
+            p.setPen(Qt.NoPen)
+            if hh > 0.4:
+                col = QColor("#3f7df0") if i == self.highlight else QColor("#8fbcf9")
+                p.setBrush(col)
+                p.drawRoundedRect(QRectF(x, top + ph - hh, bw, max(hh, 2.0)), 2.5, 2.5)
+            else:
+                p.setBrush(QColor("#e4edfa"))
+                p.drawRoundedRect(QRectF(x, top + ph - 2.0, bw, 2.0), 1.0, 1.0)
+        p.setPen(QColor("#7c92b0"))
+        for i in (0, 3, 6, 9, 12, 15, 18, 21, 23):
+            x = left + i * (bw + gap) + bw / 2.0
+            rx = clamp(x - 18.0, 0.0, W - 36.0)
+            txt = f"{i}时" if i in (0, 12) else str(i)
+            p.drawText(QRectF(rx, H - bottom + 4.0, 36.0, 14.0), Qt.AlignHCenter | Qt.AlignVCenter, txt)
+        p.end()
+
+
+class WeeklyChart(QWidget):
+    """最近 7 天陪伴时长趋势柱状图。"""
+
+    def __init__(self, week, parent=None):
+        super().__init__(parent)
+        self.week = list(week or [])   # [{label, weekday, minutes, today}]
+        self.setFixedHeight(170)
+        self.setMinimumWidth(300)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        W, H = max(1, self.width()), max(1, self.height())
+        p.setPen(QPen(QColor("#d9e7fa"), 1))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRoundedRect(QRectF(0.5, 0.5, W - 1.0, H - 1.0), 14, 14)
+        left, right, top, bottom = 36.0, 16.0, 26.0, 44.0
+        pw, ph = W - left - right, H - top - bottom
+        vals = [float(d.get("minutes", 0.0) or 0.0) for d in self.week]
+        maxv = max([60.0] + vals)
+        maxv = math.ceil(maxv / 30.0) * 30.0
+        p.setFont(QFont("Microsoft YaHei", 8))
+        for frac in (0.0, 0.5, 1.0):
+            y = top + ph * (1.0 - frac)
+            p.setPen(QPen(QColor("#e8f0fb"), 1, Qt.DashLine))
+            p.drawLine(int(left), int(y), int(W - right), int(y))
+            p.setPen(QColor("#8aa0bf"))
+            p.drawText(QRectF(2, y - 8, left - 7, 16), Qt.AlignRight | Qt.AlignVCenter,
+                       f"{int(maxv * frac)}")
+        p.setPen(QColor("#8aa0bf"))
+        p.drawText(QRectF(8, 4, 80, 14), Qt.AlignLeft | Qt.AlignVCenter, "陪伴（分钟）")
+        if not self.week or max(vals) <= 0.0:
+            p.setFont(QFont("Microsoft YaHei", 10))
+            p.setPen(QColor("#93a8c4"))
+            p.drawText(QRectF(left, top, pw, ph), Qt.AlignCenter, "还没有陪伴记录，和大肥鱼待一会儿吧～")
+        n = max(1, len(self.week))
+        slot = pw / n
+        bw = min(46.0, slot * 0.46)
+        for i, item in enumerate(self.week):
+            cx = left + slot * (i + 0.5)
+            v = float(item.get("minutes", 0.0) or 0.0)
+            hh = ph * (v / maxv) if maxv > 0 else 0.0
+            today = bool(item.get("today"))
+            p.setPen(Qt.NoPen)
+            if hh > 0.4:
+                p.setBrush(QColor("#3f7df0") if today else QColor("#a6c9fb"))
+                p.drawRoundedRect(QRectF(cx - bw / 2.0, top + ph - hh, bw, max(hh, 2.0)), 5, 5)
+                p.setFont(QFont("Microsoft YaHei", 8, QFont.Bold if today else QFont.Normal))
+                p.setPen(QColor("#2f6de0") if today else QColor("#6f88a8"))
+                txt = fmt_minutes(v * 60.0)
+                p.drawText(QRectF(cx - 42.0, top + ph - hh - 16.0, 84.0, 14.0),
+                           Qt.AlignHCenter | Qt.AlignVCenter, txt)
+            else:
+                p.setBrush(QColor("#e4edfa"))
+                p.drawRoundedRect(QRectF(cx - bw / 2.0, top + ph - 2.0, bw, 2.0), 1, 1)
+            p.setFont(QFont("Microsoft YaHei", 8, QFont.Bold if today else QFont.Normal))
+            p.setPen(QColor("#24344f") if today else QColor("#6f88a8"))
+            p.drawText(QRectF(cx - slot / 2.0, H - bottom + 6.0, slot, 15.0),
+                       Qt.AlignHCenter | Qt.AlignVCenter, str(item.get("label", "")))
+            p.setFont(QFont("Microsoft YaHei", 8))
+            p.setPen(QColor("#3f7df0") if today else QColor("#93a8c4"))
+            p.drawText(QRectF(cx - slot / 2.0, H - bottom + 22.0, slot, 14.0),
+                       Qt.AlignHCenter | Qt.AlignVCenter, str(item.get("weekday", "")))
+        p.end()
+
+
+class ReportDialog(QDialog):
+    """今日陪伴报告：陪伴/专注/休息时长、活跃时段、7 天趋势、互动统计，支持导出 CSV。"""
+
+    CSV_GAMES = ("rice", "whack", "breakout", "magic", "badminton", "bomb", "sling")
+
+    def __init__(self, pet):
+        super().__init__(None, Qt.Dialog | Qt.WindowStaysOnTopHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
+        self.pet = pet
+        self._today = today_key()
+        self.setWindowTitle("今日陪伴报告")
+        self.setFixedWidth(760)
+        self.setStyleSheet(
+            "QDialog { background-color: #f3f8ff; }"
+            "QLabel { color: #24344f; font-family: 'Microsoft YaHei'; }"
+            "QFrame#card { background: #ffffff; border: 1px solid #d9e7fa; border-radius: 14px; }"
+            "QPushButton { font-family: 'Microsoft YaHei'; font-size: 13px; padding: 7px 16px; "
+            "border-radius: 8px; border: 1px solid #c5d5ea; background: #ffffff; color: #2b3a55; }"
+            "QPushButton:hover { background: #e9f2ff; }"
+            "QPushButton#exportbtn { background: #3f7df0; color: #ffffff; border: 1px solid #3f7df0; font-weight: bold; }"
+            "QPushButton#exportbtn:hover { background: #2f6de0; }"
+        )
+        d = pet._stats_day_data(self._today)
+        now = datetime.date.today()
+        wd = "一二三四五六日"[now.weekday()]
+        companion = float(d.get("companion", 0.0) or 0.0)
+        active = float(d.get("active", 0.0) or 0.0)
+        longest = float(d.get("longest_focus", 0.0) or 0.0)
+        rests = int(d.get("rests", 0) or 0)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setSpacing(9)
+
+        # 标题
+        head = QHBoxLayout()
+        tcol = QVBoxLayout()
+        tcol.setSpacing(2)
+        title = QLabel("今日陪伴报告", self)
+        title.setStyleSheet("font-size: 23px; font-weight: bold; color: #14284a;")
+        datelbl = QLabel(f"{now.year}年{now.month}月{now.day}日 · 星期{wd} · 大肥鱼陪伴记录", self)
+        datelbl.setStyleSheet("font-size: 12px; color: #627a9c;")
+        tcol.addWidget(title)
+        tcol.addWidget(datelbl)
+        head.addLayout(tcol)
+        head.addStretch(1)
+        if companion < 60:
+            greet = "刚见面不久，今天也请多关照～"
+        elif companion < 180:
+            greet = "有肥鱼陪着，今天不孤单～"
+        else:
+            greet = "今天也辛苦啦，肥鱼一直在你身边～"
+        gl = QLabel(greet, self)
+        gl.setStyleSheet("font-size: 12px; color: #3f7df0; background: #e8f1ff; border-radius: 10px; padding: 5px 10px;")
+        head.addWidget(gl, 0, Qt.AlignVCenter)
+        lay.addLayout(head)
+
+        # 四个核心指标
+        metrics = QHBoxLayout()
+        metrics.setSpacing(10)
+        cards = [
+            ("陪伴时长", fmt_minutes(companion), "今天大肥鱼一直陪着你", "#1f5fd6"),
+            ("最长连续专注", fmt_minutes(longest), "连续在电脑前的时间", "#1f5fd6"),
+            ("今日休息", f"{rests} 次", "离开电脑 3 分钟以上", "#e58a2b"),
+            ("活跃时长", fmt_minutes(active), "键鼠有活动的时段", "#1f5fd6"),
+        ]
+        for cap, val, sub, col in cards:
+            fr = QFrame(self)
+            fr.setObjectName("card")
+            v = QVBoxLayout(fr)
+            v.setContentsMargins(14, 9, 14, 9)
+            v.setSpacing(1)
+            c1 = QLabel(cap, fr)
+            c1.setStyleSheet("font-size: 12px; color: #667d9c;")
+            c2 = QLabel(val, fr)
+            c2.setStyleSheet(f"font-size: 19px; font-weight: bold; color: {col};")
+            c3 = QLabel(sub, fr)
+            c3.setStyleSheet("font-size: 10px; color: #93a8c4;")
+            v.addWidget(c1)
+            v.addWidget(c2)
+            v.addWidget(c3)
+            metrics.addWidget(fr, 1)
+        lay.addLayout(metrics)
+
+        # 活跃时段
+        l1 = QLabel("活跃时段分布（分钟 · 今天 0–23 点）", self)
+        l1.setStyleSheet("font-size: 13px; font-weight: bold; color: #17325a;")
+        lay.addWidget(l1)
+        hourly = d.get("hourly") if isinstance(d.get("hourly"), list) else [0.0] * 24
+        lay.addWidget(HourlyChart(hourly, time.localtime().tm_hour, self))
+
+        # 最近 7 天趋势
+        l2 = QLabel("最近 7 天陪伴时长趋势", self)
+        l2.setStyleSheet("font-size: 13px; font-weight: bold; color: #17325a;")
+        lay.addWidget(l2)
+        week = []
+        days_map = pet.stats.get("days", {})
+        for off in range(-6, 1):
+            dt = now + datetime.timedelta(days=off)
+            key = dt.strftime("%Y-%m-%d")
+            rec = d if key == self._today else merge_day_stats(days_map.get(key))
+            week.append({
+                "label": dt.strftime("%m/%d"),
+                "weekday": "今天" if off == 0 else "周" + "一二三四五六日"[dt.weekday()],
+                "minutes": float(rec.get("companion", 0.0) or 0.0) / 60.0,
+                "today": off == 0,
+            })
+        lay.addWidget(WeeklyChart(week, self))
+
+        # 今日互动
+        fr = QFrame(self)
+        fr.setObjectName("card")
+        v = QVBoxLayout(fr)
+        v.setContentsMargins(14, 10, 14, 10)
+        v.setSpacing(6)
+        t = QLabel("今日互动", fr)
+        t.setStyleSheet("font-size: 13px; font-weight: bold; color: #17325a;")
+        v.addWidget(t)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(5)
+        stats_items = [
+            ("投喂", f"{int(d.get('feeds', 0) or 0)} 次"),
+            ("小游戏", f"{int(d.get('games', 0) or 0)} 局"),
+            ("抛硬币", f"{int(d.get('coin_flips', 0) or 0)} 次（正 {int(d.get('coin_heads', 0) or 0)} / 反 {int(d.get('coin_tails', 0) or 0)}）"),
+            ("喝水", f"{int(d.get('water', 0) or 0)} 杯"),
+            ("久坐起身", f"{int(d.get('stand', 0) or 0)} 次"),
+            ("护眼放松", f"{int(d.get('eye', 0) or 0)} 次"),
+        ]
+        for idx, (cap, val) in enumerate(stats_items):
+            cell = QWidget(fr)
+            h = QHBoxLayout(cell)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            a = QLabel(cap + "：", cell)
+            a.setStyleSheet("font-size: 12px; color: #667d9c;")
+            b = QLabel(val, cell)
+            b.setStyleSheet("font-size: 13px; font-weight: bold; color: #24344f;")
+            h.addWidget(a)
+            h.addWidget(b)
+            h.addStretch(1)
+            grid.addWidget(cell, idx // 3, idx % 3)
+        v.addLayout(grid)
+        rounds = d.get("game_rounds") if isinstance(d.get("game_rounds"), dict) else {}
+        bests = d.get("game_best") if isinstance(d.get("game_best"), dict) else {}
+        parts = []
+        for g in self.CSV_GAMES:
+            n = int(rounds.get(g, 0) or 0)
+            if n > 0:
+                parts.append(f"{GAME_LABELS.get(g, g)} {n} 局（最高 {int(bests.get(g, 0) or 0)}）")
+        detail = ("游戏明细：" + " · ".join(parts)) if parts else "今天还没玩小游戏，右键菜单里可以选一个～"
+        dl = QLabel(detail, fr)
+        dl.setWordWrap(True)
+        dl.setStyleSheet("font-size: 12px; color: #556b8a;")
+        v.addWidget(dl)
+        lay.addWidget(fr)
+
+        # 底部按钮
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.status = QLabel("", self)
+        self.status.setStyleSheet("font-size: 11px; color: #2f8f5b;")
+        self.status.setWordWrap(True)
+        row.addWidget(self.status, 1)
+        btn_export = QPushButton("导出 CSV", self)
+        btn_export.setObjectName("exportbtn")
+        btn_export.setCursor(Qt.PointingHandCursor)
+        btn_export.clicked.connect(self._on_export)
+        btn_close = QPushButton("关闭", self)
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        row.addWidget(btn_export)
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+
+        self.adjustSize()
+        geo = QApplication.primaryScreen().availableGeometry()
+        x = geo.center().x() - self.width() // 2
+        y = geo.center().y() - self.height() // 2
+        x = max(geo.left() + 8, min(x, geo.right() - self.width() - 8))
+        y = max(geo.top() + 8, min(y, geo.bottom() - self.height() - 8))
+        self.move(int(x), int(y))
+
+    def write_csv(self, path):
+        import csv
+        days = self.pet.stats.get("days", {})
+        keys = sorted(k for k in days.keys() if isinstance(k, str) and len(k) == 10)
+        if self._today not in keys:
+            keys.append(self._today)
+            keys.sort()
+        header = ["日期", "陪伴分钟", "活跃分钟", "最长连续专注分钟", "休息次数",
+                  "投喂次数", "小游戏局数", "抛硬币次数", "正面次数", "反面次数",
+                  "喝水杯数", "久坐起身次数", "护眼次数"]
+        for g in self.CSV_GAMES:
+            label = GAME_LABELS.get(g, g)
+            header.extend([f"{label}局数", f"{label}最高分"])
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(header)
+            for k in keys:
+                d = self.pet._stats_day_data(k) if k == self._today else merge_day_stats(days.get(k))
+                rounds = d.get("game_rounds") if isinstance(d.get("game_rounds"), dict) else {}
+                bests = d.get("game_best") if isinstance(d.get("game_best"), dict) else {}
+                row = [
+                    k,
+                    f"{float(d.get('companion', 0.0) or 0.0) / 60.0:.1f}",
+                    f"{float(d.get('active', 0.0) or 0.0) / 60.0:.1f}",
+                    f"{float(d.get('longest_focus', 0.0) or 0.0) / 60.0:.1f}",
+                    int(d.get("rests", 0) or 0),
+                    int(d.get("feeds", 0) or 0),
+                    int(d.get("games", 0) or 0),
+                    int(d.get("coin_flips", 0) or 0),
+                    int(d.get("coin_heads", 0) or 0),
+                    int(d.get("coin_tails", 0) or 0),
+                    int(d.get("water", 0) or 0),
+                    int(d.get("stand", 0) or 0),
+                    int(d.get("eye", 0) or 0),
+                ]
+                for g in self.CSV_GAMES:
+                    row.extend([int(rounds.get(g, 0) or 0), int(bests.get(g, 0) or 0)])
+                w.writerow(row)
+        return path
+
+    def _on_export(self):
+        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+        base = desktop if os.path.isdir(desktop) else os.path.expanduser("~")
+        default = os.path.join(base, f"大肥鱼陪伴统计_{self._today}.csv")
+        path, _ = QFileDialog.getSaveFileName(self, "导出陪伴统计", default, "CSV 文件 (*.csv)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            self.pet._flush_stats()
+            self.write_csv(path)
+        except Exception as ex:
+            QMessageBox.warning(self, "导出失败", f"写入 CSV 时出错了：\n{ex}")
+            return
+        self.status.setText(f"已导出到 {path}")
+        QMessageBox.information(self, "导出成功", f"陪伴统计已导出到：\n{path}")
 
 
 class UpdateDialog(QDialog):
